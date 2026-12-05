@@ -3,4 +3,4 @@
 	url = https://github.com/wshon/shine.git
 [submodule "ref/shine40"]
 	path = ref/shine40
-	url = https://github.com/toots/shine.git
+	url = https://github.com/wshon/shine.git
