@@ -6,18 +6,25 @@
 //!
 
 pub mod bitstream;
+pub mod bitstream40;
 pub mod encoder;
 pub mod error;
 pub mod huffman;
+pub mod kernels;
 pub mod mdct;
+pub mod mdct40;
 pub mod mp3_encoder;
+pub mod psy;
 pub mod psy_tables;
 pub mod quantization;
+pub mod resample;
 pub mod reservoir;
 pub mod subband;
+pub mod subband40;
 pub mod tables;
 pub mod tables40;
 pub mod types;
+pub mod types40;
 
 #[cfg(feature = "diagnostics")]
 pub mod diagnostics;
