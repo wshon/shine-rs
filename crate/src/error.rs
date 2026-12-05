@@ -59,6 +59,10 @@ pub enum ConfigError {
     /// Invalid quality level (supported: 0..=1)
     #[error("Invalid quality level: {0}")]
     InvalidQuality(i32),
+
+    /// Invalid kernel set name (supported: "plain", "avx2")
+    #[error("Invalid kernel set: {0}")]
+    InvalidKernelSet(String),
 }
 
 /// Input data validation errors

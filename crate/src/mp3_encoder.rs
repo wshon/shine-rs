@@ -4,7 +4,9 @@
 //! 编码器实现（`encoder40`，含心理声学模型与 bit reservoir）。
 //! 它提供了Rust风格的API，同时保留了对底层低级接口的完全访问。
 
-use crate::encoder40::{shine_initialise, ShineConfig, ShineEncoder40, ShineMpeg, ShineWave};
+use crate::encoder40::{
+    shine_initialise_at_kernels, ShineConfig, ShineEncoder40, ShineMpeg, ShineWave,
+};
 use crate::error::{ConfigError, EncoderError, EncodingError, InputDataError};
 use std::collections::VecDeque;
 
@@ -50,6 +52,9 @@ pub struct Mp3EncoderConfig {
     pub original: bool,
     /// 质量等级：1 = 完整心理声学模型（默认），0 = 快速路径（无模型）
     pub quality: i32,
+    /// 内核集：None = 自动（优先 AVX2，环境变量 SHINE_KERNELS 可覆盖）；
+    /// Some("plain") / Some("avx2") 显式选择。输出与内核集无关。
+    pub kernels: Option<String>,
 }
 
 impl Default for Mp3EncoderConfig {
@@ -62,6 +67,7 @@ impl Default for Mp3EncoderConfig {
             copyright: false,
             original: true,
             quality: 1,
+            kernels: None,
         }
     }
 }
@@ -102,6 +108,12 @@ impl Mp3EncoderConfig {
         self
     }
 
+    /// 选择内核集（"avx2" / "plain"）；默认自动选择
+    pub fn kernels(mut self, kernels: &str) -> Self {
+        self.kernels = Some(kernels.to_string());
+        self
+    }
+
     /// 验证配置的有效性
     pub fn validate(&self) -> Result<(), ConfigError> {
         // 检查采样率
@@ -122,6 +134,13 @@ impl Mp3EncoderConfig {
         // 检查质量等级
         if !(0..=crate::encoder40::SHINE_QUALITY_MAX).contains(&self.quality) {
             return Err(ConfigError::InvalidQuality(self.quality));
+        }
+
+        // 检查内核集名称
+        if let Some(name) = &self.kernels {
+            if !matches!(name.as_str(), "plain" | "avx2") {
+                return Err(ConfigError::InvalidKernelSet(name.clone()));
+            }
         }
 
         // 检查立体声模式与声道数的兼容性
@@ -202,7 +221,12 @@ impl Mp3Encoder {
         let shine_config = Self::create_shine_config(&config);
 
         // 初始化shine编码器
-        let encoder = shine_initialise(&shine_config).ok_or_else(|| {
+        let encoder = shine_initialise_at_kernels(
+            &shine_config,
+            shine_config.wave.samplerate,
+            config.kernels.as_deref(),
+        )
+        .ok_or_else(|| {
             EncoderError::Encoding(EncodingError::ValidationError(
                 "encoder initialisation failed".to_string(),
             ))
