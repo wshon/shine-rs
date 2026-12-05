@@ -204,7 +204,9 @@ pub struct ShineGlobalConfig40 {
     pub resv_max: i32,
     pub l3loop: L3loopState,
     pub subband: SubbandState,
-    /// Plain kernels only; the C kernel sets are bit-identical.
+    /// Kernel set in use (crate::kernels::KERNELS_*), selected at
+    /// initialisation (C `shine_kernels_t`).
+    pub kernels: i32,
     pub psy: Option<Box<PsyModel>>,
     pub resampler: Option<Box<Resampler>>,
     pub input_samples: i32,
@@ -240,6 +242,7 @@ impl Default for ShineGlobalConfig40 {
             resv_max: 0,
             l3loop: Default::default(),
             subband: Default::default(),
+            kernels: 0,
             psy: None,
             resampler: None,
             input_samples: 0,

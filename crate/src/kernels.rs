@@ -3,22 +3,23 @@
 //!
 //! The C reference defines its result with the plain set (`kernels.c`,
 //! `kernels_body.h`, `kernels_lanes.h` at LANES=1); the NEON/AVX2 sets
-//! are bit-identical to it, so only the scalar forms are ported here.
-//! All arithmetic is the C integer arithmetic: i32 wrapping adds/subs
-//! (bounded in range by the C design comments, wrapping so debug
-//! builds cannot panic) and i64 products with the same shifts.
+//! are bit-identical to it. The AVX2 set lives in `kernels_avx2` and
+//! is reached through the dispatch wrappers at the bottom of this
+//! module. All arithmetic is the C integer arithmetic: i32 wrapping
+//! adds/subs (bounded in range by the C design comments, wrapping so
+//! debug builds cannot panic) and i64 products with the same shifts.
 
 use crate::tables40::*;
 
 /// `2**31 sin(pi / 3)` (kernels_body.h).
-const SIN_PI_3: i32 = 1859775393;
+pub(crate) const SIN_PI_3: i32 = 1859775393;
 /// cos/sin of pi/4, Q31.
-const EIGHTH_TURN: [i32; 2] = [1518500250, 1518500250];
+pub(crate) const EIGHTH_TURN: [i32; 2] = [1518500250, 1518500250];
 /// cos/sin of 3pi/4, Q31.
-const THREE_EIGHTHS_TURN: [i32; 2] = [-1518500250, 1518500250];
+pub(crate) const THREE_EIGHTHS_TURN: [i32; 2] = [-1518500250, 1518500250];
 
 /// value / 2**32, rounded (kernels_body.h `round_half`).
-fn round_half(value: i64) -> i32 {
+pub(crate) fn round_half(value: i64) -> i32 {
     ((value.wrapping_add(1i64 << 31)) >> 32) as i32
 }
 
@@ -402,4 +403,142 @@ pub fn line_energies(
         energy_t[k] = (square >> shift_t) + (energy[k] >> rescale);
         energy[k] = square >> shift;
     }
+}
+
+/// The portable scalar kernel set (C `shine_kernels_plain`).
+pub const KERNELS_PLAIN: i32 = 0;
+/// The AVX2 kernel set (C `shine_kernels_avx2`), where available.
+pub const KERNELS_AVX2: i32 = 1;
+
+/// Whether the running processor supports the AVX2 kernel set.
+pub fn kernels_avx2_supported() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        std::arch::is_x86_feature_detected!("avx2")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        false
+    }
+}
+
+/// Choose the kernel set for an encoder (C `shine_kernels_select`):
+/// `requested` (`"avx2"` / `"plain"`), else the `SHINE_KERNELS`
+/// environment variable, else the most preferred set the processor
+/// supports (AVX2 where present, then plain). Returns None when a
+/// forced set is unknown or unavailable, failing the initialisation
+/// like the C.
+pub fn shine_kernels_select(requested: Option<&str>) -> Option<i32> {
+    let forced = requested
+        .map(str::to_string)
+        .or_else(|| std::env::var("SHINE_KERNELS").ok())
+        .filter(|name| !name.is_empty());
+    match forced.as_deref() {
+        Some("plain") => Some(KERNELS_PLAIN),
+        Some("avx2") => {
+            if kernels_avx2_supported() {
+                Some(KERNELS_AVX2)
+            } else {
+                None
+            }
+        }
+        Some(_) => None,
+        None => {
+            if kernels_avx2_supported() {
+                Some(KERNELS_AVX2)
+            } else {
+                Some(KERNELS_PLAIN)
+            }
+        }
+    }
+}
+
+/// The name of a kernel set (C `shine_kernels_name`).
+pub fn shine_kernels_name(set: i32) -> &'static str {
+    match set {
+        KERNELS_AVX2 => "avx2",
+        _ => "plain",
+    }
+}
+
+/// Analysis filter over a granule, on the selected kernel set.
+pub fn filter_dispatch(set: i32, x: &[i32], s: &mut [[i32; 32]; 18]) {
+    #[cfg(target_arch = "x86_64")]
+    if set == KERNELS_AVX2 {
+        // SAFETY: `set` is KERNELS_AVX2 only after runtime detection
+        // in shine_kernels_select at encoder initialisation.
+        unsafe { crate::kernels_avx2::filter_avx2(x, s) }
+        return;
+    }
+    filter_plain(x, s)
+}
+
+/// Long/short MDCT of a granule, on the selected kernel set.
+pub fn mdct_dispatch(
+    set: i32,
+    previous: &[[i32; 32]; 18],
+    current: &[[i32; 32]; 18],
+    window: &[i32; 36],
+    long_out: &mut [i32],
+    short_out: Option<&mut [[i32; 192]; 3]>,
+) {
+    #[cfg(target_arch = "x86_64")]
+    if set == KERNELS_AVX2 {
+        // SAFETY: see filter_dispatch.
+        unsafe { crate::kernels_avx2::mdct_avx2(previous, current, window, long_out, short_out) }
+        return;
+    }
+    mdct_plain(previous, current, window, long_out, short_out)
+}
+
+/// Largest quantised value and count of non-zero values, on the
+/// selected kernel set.
+pub fn ix_max_nonzero_dispatch(set: i32, ix: &[i32], nonzero: &mut i32) -> u32 {
+    #[cfg(target_arch = "x86_64")]
+    if set == KERNELS_AVX2 {
+        // SAFETY: see filter_dispatch.
+        return unsafe { crate::kernels_avx2::ix_max_nonzero_avx2(ix, nonzero) };
+    }
+    ix_max_nonzero(ix, nonzero)
+}
+
+/// Attack filter peaks, on the selected kernel set. `input` starts
+/// 9 samples before the window, as in `attack_peaks`.
+pub fn attack_peaks_dispatch(
+    set: i32,
+    input: &[i16],
+    taps: &[i32; 5],
+    h: &mut [i64; 576],
+    peaks: &mut [i64; 9],
+) {
+    #[cfg(target_arch = "x86_64")]
+    if set == KERNELS_AVX2 {
+        // SAFETY: see filter_dispatch.
+        unsafe { crate::kernels_avx2::attack_peaks_avx2(input, taps, h, peaks) }
+        return;
+    }
+    attack_peaks(input, taps, h, peaks)
+}
+
+/// Line energies, on the selected kernel set.
+pub fn line_energies_dispatch(
+    set: i32,
+    magnitude: &[u32],
+    shift: u32,
+    shift_t: u32,
+    rescale: u32,
+    energy: &mut [u64],
+    energy_t: &mut [u64],
+) {
+    #[cfg(target_arch = "x86_64")]
+    if set == KERNELS_AVX2 {
+        // SAFETY: see filter_dispatch.
+        unsafe {
+            crate::kernels_avx2::line_energies_avx2(
+                magnitude, shift, shift_t, rescale, energy, energy_t,
+            )
+        }
+        return;
+    }
+    line_energies(magnitude, shift, shift_t, rescale, energy, energy_t)
 }

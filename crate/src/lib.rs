@@ -17,6 +17,8 @@ pub mod error;
 pub mod huffman;
 pub mod info40;
 pub mod kernels;
+#[cfg(target_arch = "x86_64")]
+pub mod kernels_avx2;
 pub mod l3bitstream40;
 pub mod l3loop40;
 pub mod mdct;
@@ -65,8 +67,9 @@ pub use mp3_encoder::{
 // Re-export low-level interface (Shine 4.0 handle API; encoding is
 // via methods on `ShineEncoder40`)
 pub use encoder40::{
-    shine_check_config, shine_initialise, shine_initialise_at, shine_recommended_samplerate,
-    shine_set_config_mpeg_defaults, ShineConfig, ShineEncoder40, ShineMpeg, ShineWave,
+    shine_check_config, shine_initialise, shine_initialise_at, shine_initialise_at_kernels,
+    shine_recommended_samplerate, shine_set_config_mpeg_defaults, ShineConfig, ShineEncoder40,
+    ShineMpeg, ShineWave,
 };
 pub use error::{ConfigError, EncoderError, EncodingError, EncodingResult, InputDataError};
 pub use types40::ShineGlobalConfig40;

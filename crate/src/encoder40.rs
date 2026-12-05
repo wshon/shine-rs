@@ -216,6 +216,19 @@ pub fn shine_initialise(pub_config: &ShineConfig) -> Option<ShineEncoder40> {
 /// Open an encoder, optionally converting down to `samplerate`
 /// (C `shine_initialise_at`). None on an invalid configuration.
 pub fn shine_initialise_at(pub_config: &ShineConfig, samplerate: i32) -> Option<ShineEncoder40> {
+    shine_initialise_at_kernels(pub_config, samplerate, None)
+}
+
+/// Open an encoder at `samplerate` with an explicit kernel set
+/// (`"avx2"` / `"plain"`; None selects by the `SHINE_KERNELS`
+/// environment variable, else the best set the processor
+/// supports). None on an invalid configuration or set.
+pub fn shine_initialise_at_kernels(
+    pub_config: &ShineConfig,
+    samplerate: i32,
+    kernels: Option<&str>,
+) -> Option<ShineEncoder40> {
+    let kernel_set = crate::kernels::shine_kernels_select(kernels)?;
     if shine_check_config(pub_config.wave.samplerate, pub_config.mpeg.bitrate) < 0
         || shine_check_config(samplerate, pub_config.mpeg.bitrate) < 0
         || samplerate > pub_config.wave.samplerate
@@ -243,6 +256,7 @@ pub fn shine_initialise_at(pub_config: &ShineConfig, samplerate: i32) -> Option<
     config.mpeg.copyright = pub_config.mpeg.copyright;
     config.mpeg.original = pub_config.mpeg.original;
     config.quality = pub_config.mpeg.quality.clamp(0, SHINE_QUALITY_MAX);
+    config.kernels = kernel_set;
 
     config.resv_max = 0;
     config.resv_size = 0;
@@ -435,6 +449,11 @@ impl ShineEncoder40 {
     /// Samplerate of the encoded stream.
     pub fn shine_samplerate(&self) -> i32 {
         self.config.wave.samplerate
+    }
+
+    /// Name of the kernel set in use ("avx2" or "plain").
+    pub fn shine_kernels(&self) -> &'static str {
+        crate::kernels::shine_kernels_name(self.config.kernels)
     }
 
     /// Encoder delay in samples at the stream's samplerate.

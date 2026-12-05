@@ -8,7 +8,6 @@
 //! owned by the config (or a caller scratch array of that size) and
 //! stay valid for the call.
 
-use crate::kernels::ix_max_nonzero;
 use crate::reservoir40::{shine_max_reservoir_bits, shine_resv_adjust, shine_resv_frame_end};
 use crate::tables40::*;
 use crate::types40::*;
@@ -712,21 +711,21 @@ pub fn bigv_tab_select(
         (gi.address1, gi.address2, gi.big_values)
     };
     if address1 > 0 {
-        let t = new_choose_table(ix, 0, address1, &mut bits);
+        let t = new_choose_table(ix, 0, address1, &mut bits, config.kernels);
         config.side_info.gr[gr][ch].table_select[0] = t as u32;
     }
     if bits > limit {
         return bits;
     }
     if address2 > address1 {
-        let t = new_choose_table(ix, address1, address2, &mut bits);
+        let t = new_choose_table(ix, address1, address2, &mut bits, config.kernels);
         config.side_info.gr[gr][ch].table_select[1] = t as u32;
     }
     if bits > limit {
         return bits;
     }
     if big_values << 1 > address2 {
-        let t = new_choose_table(ix, address2, big_values << 1, &mut bits);
+        let t = new_choose_table(ix, address2, big_values << 1, &mut bits, config.kernels);
         config.side_info.gr[gr][ch].table_select[2] = t as u32;
     }
     bits
@@ -780,10 +779,20 @@ fn choose_escape_table(ix: &[i32], begin: u32, end: u32, max: u32, bits: &mut i3
 
 /// The cheapest table that codes [begin, end), the lowest one on
 /// a tie (C `new_choose_table`).
-pub fn new_choose_table(ix_ptr: *mut i32, begin: u32, end: u32, bits: &mut i32) -> i32 {
+pub fn new_choose_table(
+    ix_ptr: *mut i32,
+    begin: u32,
+    end: u32,
+    bits: &mut i32,
+    kernels: i32,
+) -> i32 {
     let ix = ix_slice(ix_ptr);
     let mut signs = 0i32;
-    let max = ix_max_nonzero(&ix[begin as usize..end as usize], &mut signs);
+    let max = crate::kernels::ix_max_nonzero_dispatch(
+        kernels,
+        &ix[begin as usize..end as usize],
+        &mut signs,
+    );
     if max == 0 {
         return 0;
     }

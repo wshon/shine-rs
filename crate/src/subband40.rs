@@ -1,6 +1,6 @@
 //! Polyphase analysis filterbank entry (Shine 4.0 `l3subband.c`).
 
-use crate::kernels::filter_plain;
+use crate::kernels::filter_dispatch;
 use crate::types40::{FILTER_INPUT, GRANULE_SIZE, SUBBAND_HISTORY};
 
 /// The next granule of the channel goes in front of the samples kept
@@ -27,7 +27,8 @@ pub fn shine_window_filter_subband(
     buffer: &mut *const i16,
     stride: i32,
     s: &mut [[i32; 32]; 18],
+    kernels: i32,
 ) {
     push_granule(x, buffer, stride);
-    filter_plain(x, s);
+    filter_dispatch(kernels, x, s);
 }

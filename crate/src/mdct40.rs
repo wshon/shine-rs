@@ -1,6 +1,6 @@
 //! MDCT of the frame's granules (Shine 4.0 `l3mdct.c`).
 
-use crate::kernels::mdct_plain;
+use crate::kernels::mdct_dispatch;
 use crate::psy::shine_psy_lowpass_lines;
 use crate::subband40::shine_window_filter_subband;
 use crate::tables40::{SHINE_MDCT_ALIAS_CA, SHINE_MDCT_ALIAS_CS, SHINE_MDCT_WINDOW};
@@ -52,6 +52,7 @@ fn reorder_short(short: &[[i32; 192]; 3], sfb: &[i32; 14], out: &mut [i32; 576])
 pub fn shine_mdct_sub(config: &mut ShineGlobalConfig40, stride: i32) {
     let channels = config.wave.channels;
     let granules = config.mpeg.granules_per_frame;
+    let kernels = config.kernels;
     for ch_rev in 0..channels {
         let ch = (channels - 1 - ch_rev) as usize;
         for gr in 0..granules {
@@ -62,6 +63,7 @@ pub fn shine_mdct_sub(config: &mut ShineGlobalConfig40, stride: i32) {
                 &mut config.buffer[ch],
                 stride,
                 &mut config.l3_sb_sample[ch][gr + 1],
+                kernels,
             );
             restore_inverted_samples(&mut config.l3_sb_sample[ch][gr + 1]);
             let previous = config.l3_sb_sample[ch][gr];
@@ -72,7 +74,8 @@ pub fn shine_mdct_sub(config: &mut ShineGlobalConfig40, stride: i32) {
                     .psy
                     .as_deref_mut()
                     .expect("short block without psy model");
-                mdct_plain(
+                mdct_dispatch(
+                    kernels,
                     &previous,
                     &current,
                     window,
@@ -93,7 +96,8 @@ pub fn shine_mdct_sub(config: &mut ShineGlobalConfig40, stride: i32) {
                 reorder_short(&short, &sfb, &mut config.mdct_freq[ch][gr]);
             } else if let Some(psy) = config.psy.as_deref_mut() {
                 let short_lines = &mut psy.short_lines[ch][gr];
-                mdct_plain(
+                mdct_dispatch(
+                    kernels,
                     &previous,
                     &current,
                     window,
@@ -109,7 +113,8 @@ pub fn shine_mdct_sub(config: &mut ShineGlobalConfig40, stride: i32) {
                     Some(&mut psy.short_lines[ch][gr]),
                 );
             } else {
-                mdct_plain(
+                mdct_dispatch(
+                    kernels,
                     &previous,
                     &current,
                     window,

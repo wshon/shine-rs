@@ -203,6 +203,7 @@ impl Default for PsyStepCache {
 #[derive(Debug, Clone)]
 pub struct PsyModel {
     pub rate: i32,
+    pub kernels: i32,
     pub npart: i32,
     pub channels: i32,
     pub adapt_ath: i32,
@@ -279,6 +280,7 @@ impl Default for PsyModel {
     fn default() -> Self {
         Self {
             rate: 0,
+            kernels: 0,
             npart: 0,
             channels: 0,
             adapt_ath: 0,
@@ -547,6 +549,7 @@ fn first_line_energies(magnitude: &[u32], shift: u32, energy: &mut [u64], energy
 fn analyse_in(
     layout: &PsyLayout,
     tonal_lines: &[i16],
+    kernels: i32,
     channel: &mut PsyChannel,
     x: &[i32],
     parts: &mut PsyPartitions,
@@ -569,7 +572,8 @@ fn analyse_in(
     parts.shift = shift;
     parts.unit = layout.log2_k.wrapping_add(shift * ONE);
     if channel.granules_seen != 0 {
-        crate::kernels::line_energies(
+        crate::kernels::line_energies_dispatch(
+            kernels,
             &magnitude[..lines],
             shift as u32,
             shift_t as u32,
@@ -1047,7 +1051,8 @@ fn sub_block_peaks(
 ) {
     let mut h = [[0i64; 576]; 2];
     for c in 0..channels {
-        crate::kernels::attack_peaks(
+        crate::kernels::attack_peaks_dispatch(
+            model.kernels,
             &model.input[c][start - 9..],
             &PSY_ATTACK_TAPS,
             &mut h[c],
@@ -1267,6 +1272,7 @@ impl PsyModel {
                 analyse_in(
                     &self.layout[1],
                     &self.tonal_lines_s,
+                    self.kernels,
                     &mut self.channel_s[c],
                     &xs[c],
                     &mut parts[c],
@@ -1508,6 +1514,7 @@ pub fn shine_psy_frame(config: &mut ShineGlobalConfig40) {
             model.energy[g][c] = analyse_in(
                 &model.layout[0],
                 &model.tonal_lines,
+                model.kernels,
                 &mut model.channel[c],
                 &xs[c],
                 &mut model.parts[c],
@@ -1840,6 +1847,7 @@ pub fn shine_psy_initialise(config: &mut ShineGlobalConfig40) -> i32 {
     let start = &PSY_PART_START[rate_us];
     let mut model = Box::new(PsyModel::default());
     model.rate = rate;
+    model.kernels = config.kernels;
     model.npart = PSY_NPART[rate_us] as i32;
     model.channels =
         if config.wave.channels == 2 && config.mpeg.mode == crate::encoder40::SHINE_JOINT_STEREO {
