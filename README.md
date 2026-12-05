@@ -17,6 +17,7 @@ Since 0.2.0 the primary implementation is a full port of **Shine 4.0** (`toots/s
 - 🎯 **Shine 4.0-compatible** — the 4.0 stack matches Shine 4.0 C exactly for identical output
 - 🎧 **Psychoacoustic model** — quality 1 (default) with masking, short blocks, M/S coding and reservoir; quality 0 for speed
 - 🔄 **Resampling** — encode at a lower rate than the input (`-r`, `shine_initialise_at`)
+- 🚀 **AVX2 kernels** — runtime-detected SIMD set, on by default where supported (`SHINE_KERNELS` / `kernels` to select; plain fallback)
 - 🎵 **Full MP3 Layer III** — complete encoding pipeline
 - ⚡ **Great performance** — outperforms Shine C by 1.14–1.35x across all tested configurations
 - 🔧 **Flexible** — multiple sample rates, bitrates, and channel modes

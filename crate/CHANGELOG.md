@@ -23,6 +23,12 @@ available under their module paths for compatibility.
   spend-back, and the lowpass filter.
 - Input-rate resampling: `shine_initialise_at` with
   `shine_recommended_samplerate`, and the CLI `-r` flag.
+- AVX2 kernel set (filterbank, MDCT, attack/energy helpers):
+  detected at runtime and used by default where supported,
+  selectable via the `SHINE_KERNELS` environment variable,
+  `shine_initialise_at_kernels`, or `Mp3EncoderConfig::kernels`;
+  the plain scalar set is always available. Output is
+  bit-identical across kernel sets.
 - Info frame writing/rewriting (`shine_info_frame`), CLI `-T`.
 - Quality level on the high-level API (`Mp3EncoderConfig::quality`,
   builder `quality()`) and the CLI (`-Q`, default 1).

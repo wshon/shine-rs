@@ -17,6 +17,7 @@
 - 🎯 **严格遵循 Shine 4.0** - 4.0 栈与 Shine 4.0 C 实现逐字节一致
 - 🎧 **心理声学模型** - quality 1（默认）含掩蔽、短块、M/S 编码与 reservoir；quality 0 快速路径
 - 🔄 **重采样** - 以低于输入的采样率编码（`-r`、`shine_initialise_at`）
+- 🚀 **AVX2 内核** - 运行时检测，支持时默认启用（`SHINE_KERNELS` / `kernels` 可选，plain 回退）
 - 🎵 **完整的 MP3 Layer III 支持** - 实现完整的 MP3 编码流水线
 - ⚡ **卓越性能** - 所有测试配置均快于 Shine C 1.14–1.35 倍
 - 🔧 **灵活配置** - 支持多种采样率、比特率和声道模式
