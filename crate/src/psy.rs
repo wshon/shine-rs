@@ -2338,7 +2338,7 @@ fn quantize_band(ctx: &mut PsyCtx<'_>, ix: *mut i32, sb: usize, step: i32) -> i3
         ctx.model.bands.peak[sb],
     );
     if step_cached(&ctx.model.steps, sb, step) {
-        let cached = ctx.model.steps.ix[slot];
+        let cached = &ctx.model.steps.ix[slot];
         let dst = ix_slice(ix);
         for k in first..end {
             dst[k as usize] = cached[k as usize] as i32;
