@@ -2553,7 +2553,7 @@ fn noise_of_band(
     if cached && model.steps.state[sb][slot] == PSY_STEP_MEASURED {
         return model.steps.noise[sb][slot];
     }
-    let noise = measure_noise(config, &model.bands.clone(), ix, sb, step);
+    let noise = measure_noise(config, &model.bands, ix, sb, step);
     if cached {
         model.steps.noise[sb][slot] = noise;
         model.steps.state[sb][slot] = PSY_STEP_MEASURED;
@@ -2575,12 +2575,13 @@ fn band_over(
     sb: usize,
     excess: &mut i32,
 ) -> i32 {
-    let bands = {
+    let bands: &PsyBands = {
         let model_ptr = psy_ptr(config);
-        // Safety: model box stable for the call (see psy_ptr).
-        unsafe { (*model_ptr).bands.clone() }
+        // Safety: model box stable for the call (see psy_ptr);
+        // bands is read-only for the call's duration (as in the C).
+        unsafe { &(*model_ptr).bands }
     };
-    if !audible(&bands, sb) {
+    if !audible(bands, sb) {
         return 0;
     }
     let noise = noise_of_band(config, ix, q, s, sb);
@@ -2598,14 +2599,15 @@ fn fits(
     max_bits: i32,
     start: i32,
 ) -> bool {
-    let bands = {
+    let bands: &PsyBands = {
         let model_ptr = psy_ptr(config);
-        // Safety: model box stable for the call (see psy_ptr).
-        unsafe { (*model_ptr).bands.clone() }
+        // Safety: model box stable for the call (see psy_ptr);
+        // bands is read-only for the call's duration (as in the C).
+        unsafe { &(*model_ptr).bands }
     };
     let mut compress = 0u32;
     let part2 = scalefactor_coding(
-        &bands,
+        bands,
         s,
         config.mpeg.version == crate::encoder40::SHINE_MPEG_I,
         &mut compress,
@@ -2618,17 +2620,18 @@ fn fits(
 /// its allowed distortion. A step too small for IX_MAX counts as
 /// keeping it.
 fn band_need(config: &mut ShineGlobalConfig40, ix: *mut i32, sb: usize, largest: i32) -> i32 {
-    let bands = {
+    let bands: &PsyBands = {
         let model_ptr = psy_ptr(config);
-        // Safety: model box stable for the call (see psy_ptr).
-        unsafe { (*model_ptr).bands.clone() }
+        // Safety: model box stable for the call (see psy_ptr);
+        // bands is read-only for the call's duration (as in the C).
+        unsafe { &(*model_ptr).bands }
     };
     let mut low = STEP_MIN;
     let mut high = largest + 1;
     while high - low > 1 {
         let middle = low + (high - low) / 2;
         let max = quantize_band(config, ix, sb, middle);
-        if max > PSY_IX_MAX || measure_noise(config, &bands, ix, sb, middle) <= bands.xmin[sb] {
+        if max > PSY_IX_MAX || measure_noise(config, bands, ix, sb, middle) <= bands.xmin[sb] {
             low = middle;
         } else {
             high = middle;
@@ -2671,10 +2674,11 @@ fn short_start(
     ch: usize,
     s: &mut Scalefactors,
 ) {
-    let bands = {
+    let bands: &PsyBands = {
         let model_ptr = psy_ptr(config);
-        // Safety: model box stable for the call (see psy_ptr).
-        unsafe { (*model_ptr).bands.clone() }
+        // Safety: model box stable for the call (see psy_ptr);
+        // bands is read-only for the call's duration (as in the C).
+        unsafe { &(*model_ptr).bands }
     };
     let largest = largest_step(config.side_info.gr[gr][ch].block_type);
     let mut need = [NEED_NONE; PSY_ALLOCATION_BANDS];
@@ -2694,9 +2698,9 @@ fn short_start(
         return;
     }
     s.scale = 0;
-    if scalefactors_from_needs(&bands, &need, reference, s) != 0 {
+    if scalefactors_from_needs(bands, &need, reference, s) != 0 {
         s.scale = 1;
-        scalefactors_from_needs(&bands, &need, reference, s);
+        scalefactors_from_needs(bands, &need, reference, s);
     }
 }
 
@@ -2904,13 +2908,14 @@ pub fn shine_psy_allocate(
     for _attempt in 0..OUTER_ATTEMPTS {
         let mut over = [0i32; PSY_ALLOCATION_BANDS];
         let mut any_over = false;
-        let bands = {
-            // Safety: model box stable for the call (see psy_ptr).
-            unsafe { (*model_ptr).bands.clone() }
+        let bands: &PsyBands = {
+            // Safety: model box stable for the call (see psy_ptr);
+            // bands is read-only for the call's duration (as in the C).
+            unsafe { &(*model_ptr).bands }
         };
         let mut compress: u32 = 0;
         let part2 = scalefactor_coding(
-            &bands,
+            bands,
             &s,
             config.mpeg.version == crate::encoder40::SHINE_MPEG_I,
             &mut compress,
@@ -2944,12 +2949,12 @@ pub fn shine_psy_allocate(
         if !any_over {
             break;
         }
-        if amplify(&bands, &mut s, &over, bands_count as usize) == 0 {
+        if amplify(bands, &mut s, &over, bands_count as usize) == 0 {
             break;
         }
         let mut all_amplified = true;
         for sb in 0..bands_count as usize {
-            all_amplified &= s.sf[sb] > 0 || !audible(&bands, sb);
+            all_amplified &= s.sf[sb] > 0 || !audible(bands, sb);
         }
         if all_amplified {
             break;
