@@ -1519,35 +1519,43 @@ fn frame_in(ctx: &mut PsyCtx<'_>) {
 
     for g in 0..granules {
         let typ = ctx.side_info.gr[g][0].block_type;
-        let mut xs = [[0i32; GRANULE_SIZE]; 4];
-        if typ == BLOCK_SHORT {
-            xs[0] = ctx.model.analysis_long[0][g];
-            if stereo {
-                xs[1] = ctx.model.analysis_long[1][g];
-            }
-        } else {
-            xs[0] = ctx.mdct_freq[0][g];
-            if stereo {
-                xs[1] = ctx.mdct_freq[1][g];
-            }
-        }
         if ctx.model.channels == 4 {
-            let (l, r) = (xs[0], xs[1]);
-            let mut mid = [0i32; GRANULE_SIZE];
-            let mut side = [0i32; GRANULE_SIZE];
-            mid_side_spectra(&l, &r, GRANULE_SIZE, &mut mid, &mut side);
-            ctx.model.mid_side[g][0] = mid;
-            ctx.model.mid_side[g][1] = side;
-            xs[2] = mid;
-            xs[3] = side;
+            let (s0, s1): (&[i32; GRANULE_SIZE], &[i32; GRANULE_SIZE]) = if typ == BLOCK_SHORT {
+                (
+                    &ctx.model.analysis_long[0][g],
+                    &ctx.model.analysis_long[1][g],
+                )
+            } else {
+                (&ctx.mdct_freq[0][g], &ctx.mdct_freq[1][g])
+            };
+            let (ms0, ms1) = ctx.model.mid_side[g].split_at_mut(1);
+            mid_side_spectra(s0, s1, GRANULE_SIZE, &mut ms0[0], &mut ms1[0]);
         }
         for c in 0..ctx.model.channels as usize {
+            let x: &[i32; GRANULE_SIZE] = match c {
+                0 => {
+                    if typ == BLOCK_SHORT {
+                        &ctx.model.analysis_long[0][g]
+                    } else {
+                        &ctx.mdct_freq[0][g]
+                    }
+                }
+                1 => {
+                    if typ == BLOCK_SHORT {
+                        &ctx.model.analysis_long[1][g]
+                    } else {
+                        &ctx.mdct_freq[1][g]
+                    }
+                }
+                2 => &ctx.model.mid_side[g][0],
+                _ => &ctx.model.mid_side[g][1],
+            };
             ctx.model.energy[g][c] = analyse_in(
                 &ctx.model.layout[0],
                 &ctx.model.tonal_lines,
                 ctx.model.kernels,
                 &mut ctx.model.channel[c],
-                &xs[c],
+                x,
                 &mut ctx.model.parts[c],
             );
             let mut p = ctx.model.parts[c];
