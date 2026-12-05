@@ -4,6 +4,8 @@
 
 A pure Rust MP3 encoder implementation based on the Shine library. This project strictly follows the Shine C reference implementation, providing complete MP3 Layer III encoding with support for various sample rates, bitrates, and channel configurations.
 
+Since 0.2.0 the primary implementation is a full port of **Shine 4.0** (`toots/shine` 4.0.0), byte-identical to the C reference: the default quality 1 enables the psychoacoustic model (masking thresholds, noise allocation, bit reservoir, transient short blocks, per-frame mid/side, lowpass), quality 0 is the fast no-model path. Input-rate resampling (`shine_initialise_at`) and the Info frame are included. The pre-4.0 modules remain available under their module paths.
+
 **Repository**: https://github.com/wshon/shine-rs
 
 [![License: LGPL-2.0](https://img.shields.io/badge/License-LGPL%202.0-blue.svg)](LICENSE)
@@ -12,7 +14,9 @@ A pure Rust MP3 encoder implementation based on the Shine library. This project 
 ## Features
 
 - 🦀 **Pure Rust** — memory-safe and performant
-- 🎯 **Shine-compatible** — algorithms match Shine C exactly for identical output
+- 🎯 **Shine 4.0-compatible** — the 4.0 stack matches Shine 4.0 C exactly for identical output
+- 🎧 **Psychoacoustic model** — quality 1 (default) with masking, short blocks, M/S coding and reservoir; quality 0 for speed
+- 🔄 **Resampling** — encode at a lower rate than the input (`-r`, `shine_initialise_at`)
 - 🎵 **Full MP3 Layer III** — complete encoding pipeline
 - ⚡ **Great performance** — outperforms Shine C by 1.14–1.35x across all tested configurations
 - 🔧 **Flexible** — multiple sample rates, bitrates, and channel modes
@@ -45,16 +49,19 @@ A pure Rust MP3 encoder implementation based on the Shine library. This project 
 
 ```bash
 # Basic: WAV to MP3
-cargo run tests/audio/inputs/basic/sample-3s.wav output.mp3
+cargo run -- tests/audio/inputs/basic/sample-3s.wav output.mp3
 
-# Specify bitrate and stereo mode
-cargo run input.wav output.mp3 128 stereo
+# Specify bitrate and joint stereo
+cargo run -- -b 192 -j input.wav output.mp3
 
-# Debug mode: limit frame count
-cargo run input.wav output.mp3 --max-frames 10
+# Fast path without the psychoacoustic model
+cargo run -- -Q 0 input.wav output.mp3
 
-# Verbose output
-cargo run input.wav output.mp3 --verbose
+# Resample to the recommended encoding rate
+cargo run -- -r input.wav output.mp3
+
+# Verbose frame-by-frame output
+cargo run -- -v input.wav output.mp3
 ```
 
 ### As a Library
@@ -146,7 +153,9 @@ Each step strictly follows the Shine C implementation to ensure correctness and 
 - [x] Quantization loop (bitrate control)
 - [x] Huffman encoder
 - [x] Main encoder integration
-- [x] Output verified against Shine (SHA256 match)
+- [x] Psychoacoustic model (Shine 4.0): masking, short blocks, noise allocation, M/S, reservoir
+- [x] Input-rate resampler and Info frame
+- [x] Output verified against Shine 4.0 C (byte-identical matrix, SHA256 match)
 - [x] **Performance** — outperforms Shine C by 1.14–1.35x across all tested configurations
 - [x] **Code quality** — zero compiler warnings, all clippy checks pass
 - [x] **Benchmark suite** — complete Shine-RS vs Shine performance comparison

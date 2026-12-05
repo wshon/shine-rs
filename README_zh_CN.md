@@ -4,6 +4,8 @@
 
 一个基于 Shine 库的纯 Rust MP3 编码器实现。该项目严格遵循 Shine C 语言参考实现，提供完整的 MP3 Layer III 编码功能，支持各种采样率、比特率和声道配置。
 
+自 0.2.0 起主要实现为 **Shine 4.0**（`toots/shine` 4.0.0）的完整移植，与 C 参考逐字节一致：默认 quality 1 启用心理声学模型（掩蔽阈值、噪声分配、bit reservoir、瞬态短块、逐帧 mid/side、低通），quality 0 为快速无模型路径；包含输入采样率转换（`shine_initialise_at`）与 Info 帧。旧版模块仍可在原模块路径下使用。
+
 **项目地址**: https://github.com/wshon/shine-rs
 
 [![License: LGPL-2.0](https://img.shields.io/badge/License-LGPL%202.0-blue.svg)](LICENSE)
@@ -12,7 +14,9 @@
 ## 特性
 
 - 🦀 **纯 Rust 实现** - 利用 Rust 的内存安全和性能优势
-- 🎯 **严格遵循 Shine** - 算法与 Shine C 实现完全一致，确保输出质量
+- 🎯 **严格遵循 Shine 4.0** - 4.0 栈与 Shine 4.0 C 实现逐字节一致
+- 🎧 **心理声学模型** - quality 1（默认）含掩蔽、短块、M/S 编码与 reservoir；quality 0 快速路径
+- 🔄 **重采样** - 以低于输入的采样率编码（`-r`、`shine_initialise_at`）
 - 🎵 **完整的 MP3 Layer III 支持** - 实现完整的 MP3 编码流水线
 - ⚡ **卓越性能** - 所有测试配置均快于 Shine C 1.14–1.35 倍
 - 🔧 **灵活配置** - 支持多种采样率、比特率和声道模式
@@ -45,16 +49,19 @@
 
 ```bash
 # 基本用法：WAV 转 MP3
-cargo run tests/audio/inputs/basic/sample-3s.wav output.mp3
+cargo run -- tests/audio/inputs/basic/sample-3s.wav output.mp3
 
-# 指定比特率和立体声模式
-cargo run input.wav output.mp3 128 stereo
+# 指定比特率和联合立体声
+cargo run -- -b 192 -j input.wav output.mp3
 
-# 调试模式：限制编码帧数
-cargo run input.wav output.mp3 --max-frames 10
+# 快速路径（无心理声学模型）
+cargo run -- -Q 0 input.wav output.mp3
+
+# 重采样到推荐编码采样率
+cargo run -- -r input.wav output.mp3
 
 # 详细输出模式
-cargo run input.wav output.mp3 --verbose
+cargo run -- -v input.wav output.mp3
 ```
 
 ### 作为库使用

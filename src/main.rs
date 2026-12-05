@@ -246,7 +246,9 @@ fn convert_wav_to_mp3(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     let channels = if args.force_mono { 1 } else { wave_channels };
     let pcm_data: Vec<i16> = if args.force_mono && wave_channels == 2 {
         pcm_owned
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| ((pair[0] as i32 + pair[1] as i32) / 2) as i16)
             .collect()
     } else {
