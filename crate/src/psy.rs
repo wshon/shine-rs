@@ -2327,6 +2327,7 @@ fn largest_step(block_type: u32) -> i32 {
         }
 }
 
+#[inline(always)]
 fn band_step(q: i32, s: &Scalefactors, sb: usize) -> i32 {
     q - 2 * (1 + s.scale) * (s.sf[sb] + if s.pre != 0 { PRETAB[sb] } else { 0 })
 }
@@ -2341,6 +2342,7 @@ fn step_cached(cache: &PsyStepCache, sb: usize, step: i32) -> bool {
 
 /// Quantises band sb at a step, from the cache when it holds it.
 /// Returns the band's largest ix. A band past IX_MAX is not kept.
+#[inline(always)]
 fn quantize_band(ctx: &mut PsyCtx<'_>, ix: *mut i32, sb: usize, step: i32) -> i32 {
     let slot = step_slot(step);
     let (first, end, peak) = (
@@ -2553,6 +2555,7 @@ fn dequantiser(step: i32) -> Dequantiser {
     }
 }
 
+#[inline(always)]
 fn line_error(xrabs: i32, ix: i32, d: &Dequantiser) -> u64 {
     let product = PSY_POW43[ix as usize] as u64 * d.quarter;
     let difference = xrabs as i64 - (((product.wrapping_add(d.half) >> d.right) << d.left) as i64);

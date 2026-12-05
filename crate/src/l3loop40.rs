@@ -298,6 +298,7 @@ fn exact_index(ln: i32, x_q8: i64) -> i32 {
     }
 }
 
+#[inline(always)]
 fn coarse_index(xrabs: i32, fraction: u64) -> i32 {
     let prod = (xrabs as u64).wrapping_mul(fraction);
     let ln = ((prod.wrapping_add(1u64 << 62)) >> 63) as i32;
@@ -557,6 +558,7 @@ const COUNT1_COST: [u32; 16] = [
 /// Partitions ix into big values and quadruples of values up to 1.
 /// Returns the bits of the quadruples, choosing their table
 /// (C `count1_region`).
+#[inline(always)]
 fn count1_region(ix: *mut i32, end_in: i32, gi: &mut GrInfo) -> i32 {
     let slice = ix_slice(ix);
     let mut i = nonzero_end(slice, end_in);
