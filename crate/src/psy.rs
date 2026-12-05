@@ -354,3 +354,29 @@ pub fn shine_psy_lowpass_lines(
     _short_lines: Option<&mut [[i32; 192]; 3]>,
 ) {
 }
+
+/// Per-granule bit budget from perceptual entropy (C
+/// `shine_psy_granule_bits`). TODO(psy).
+pub fn shine_psy_granule_bits(_config: &mut ShineGlobalConfig40, _gr: i32) {}
+
+/// One channel's share of the granule bits (C
+/// `shine_psy_channel_bits`). TODO(psy).
+pub fn shine_psy_channel_bits(_config: &ShineGlobalConfig40, _gr: i32, _ch: i32) -> i32 {
+    0
+}
+
+/// The noise allocation of the model (C `shine_psy_allocate`).
+/// TODO(psy).
+pub fn shine_psy_allocate(
+    _config: &mut ShineGlobalConfig40,
+    _ix: *mut i32,
+    _gr: i32,
+    _ch: i32,
+    _max_bits: i32,
+) -> i32 {
+    0
+}
+
+/// Runs the model on the frame's MDCT (C `shine_psy_frame`).
+/// TODO(psy).
+pub fn shine_psy_frame(_config: &mut ShineGlobalConfig40) {}

@@ -39,6 +39,14 @@ pub const SHINE_REGION_CLASSES: usize = 16;
 pub const QUANT_DIRECT_LEVELS: usize = 3;
 /// Lines quantised together by quantize, according to their largest.
 pub const QUANT_RUN_LINES: usize = 32;
+/// Only Layer III is implemented.
+pub const LAYER_III: u32 = 1;
+/// ln below this, the scaled coefficient rounded to an integer,
+/// covers the values up to QUANT_EXACT_MAX (tables.h).
+pub const QUANT_SPLIT_LINES: usize = 260;
+/// Values of ix up to this are decided exactly from the coefficient
+/// in Q8 (tables.h).
+pub const QUANT_EXACT_MAX: usize = 64;
 
 /// Bits of pairs in the tables of one class of big-value regions
 /// (C `shine_region_bits_t`).

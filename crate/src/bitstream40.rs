@@ -149,11 +149,16 @@ impl FrameStream {
 
     fn reserve_slot(&mut self, slot_bytes: i32) -> i32 {
         let needed = self.length + slot_bytes;
-        if needed <= self.size {
+        if needed > self.size {
+            self.data.resize((2 * needed).max(0) as usize, 0);
+            self.size = 2 * needed;
             return 0;
         }
-        self.data.resize((2 * needed).max(0) as usize, 0);
-        self.size = 2 * needed;
+        // drop_returned shrinks the Vec length below the booked
+        // capacity; restore it so slot writes stay in bounds.
+        if (self.data.len() as i32) < needed {
+            self.data.resize(needed.max(0) as usize, 0);
+        }
         0
     }
 
