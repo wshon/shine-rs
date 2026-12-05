@@ -1,8 +1,12 @@
 //! # Rust MP3 Encoder
 //!
-//! A pure Rust implementation of an MP3 encoder based on the shine library.
-//! This library provides a complete MP3 Layer III encoding solution with
-//! support for various sample rates, bitrates, and channel configurations.
+//! A pure Rust implementation of an MP3 encoder based on the Shine
+//! library. The primary implementation is the Shine 4.0 stack
+//! (`encoder40` and the `*40` modules): a full psychoacoustic model
+//! at quality 1 (the default), the fast no-model path at quality 0,
+//! input-rate resampling via `shine_initialise_at`, and the Info
+//! frame. The pre-4.0 modules (`encoder`, `types`, `quantization`,
+//! ...) remain available under their module paths for compatibility.
 //!
 
 pub mod bitstream;
@@ -58,10 +62,11 @@ pub use mp3_encoder::{
     SUPPORTED_SAMPLE_RATES,
 };
 
-// Re-export low-level interface (for advanced users)
-pub use encoder::{
-    shine_close, shine_encode_buffer_interleaved, shine_flush, shine_initialise,
-    shine_set_config_mpeg_defaults, ShineConfig, ShineMpeg, ShineWave,
+// Re-export low-level interface (Shine 4.0 handle API; encoding is
+// via methods on `ShineEncoder40`)
+pub use encoder40::{
+    shine_check_config, shine_initialise, shine_initialise_at, shine_recommended_samplerate,
+    shine_set_config_mpeg_defaults, ShineConfig, ShineEncoder40, ShineMpeg, ShineWave,
 };
 pub use error::{ConfigError, EncoderError, EncodingError, EncodingResult, InputDataError};
-pub use types::ShineGlobalConfig;
+pub use types40::ShineGlobalConfig40;

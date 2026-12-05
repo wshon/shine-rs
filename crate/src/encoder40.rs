@@ -505,10 +505,11 @@ impl ShineEncoder40 {
         take_frames(config, true)
     }
 
-    /// Write the Info frame into the encoder's buffer and return
-    /// its size (C `shine_info_frame`).
-    pub fn shine_info_frame(&mut self, format: Option<&str>, samples: i64) -> i32 {
-        crate::info40::shine_info_frame(&mut self.config, format, samples)
+    /// Write the Info frame and return it (C `shine_info_frame`).
+    /// The slice is valid until the next call on this encoder.
+    pub fn shine_info_frame(&mut self, format: Option<&str>, samples: i64) -> &[u8] {
+        let n = crate::info40::shine_info_frame(&mut self.config, format, samples);
+        &self.config.info_frame[..n.max(0) as usize]
     }
 
     /// Free the encoder (C `shine_close`); dropping also works.

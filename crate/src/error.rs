@@ -55,6 +55,10 @@ pub enum ConfigError {
     /// Invalid stereo mode for channel count
     #[error("Invalid stereo mode {mode:?} for {channels} channels")]
     InvalidStereoMode { mode: String, channels: u8 },
+
+    /// Invalid quality level (supported: 0..=1)
+    #[error("Invalid quality level: {0}")]
+    InvalidQuality(i32),
 }
 
 /// Input data validation errors
