@@ -1558,9 +1558,19 @@ fn frame_in(ctx: &mut PsyCtx<'_>) {
                 x,
                 &mut ctx.model.parts[c],
             );
-            let mut p = ctx.model.parts[c];
-            ctx.model.threshold_for(0, c, &mut p);
-            ctx.model.parts[c] = p;
+            threshold_core(
+                ctx.model.row.expect("psy row set by initialise"),
+                ctx.model.channels,
+                ctx.model.low_mono,
+                &ctx.model.low_mono_adjust,
+                ctx.model.previous_type,
+                &ctx.model.layout[0],
+                &ctx.model.spread,
+                &ctx.model.spread_inverse,
+                &ctx.model.minval,
+                &mut ctx.model.channel[c],
+                &mut ctx.model.parts[c],
+            );
         }
         if ctx.model.channels == 4 {
             let row = ctx.model.row.expect("psy row set by initialise");
