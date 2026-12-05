@@ -1843,11 +1843,16 @@ fn block_types_in(ctx: &mut PsyCtx<'_>, stride: i32) -> i32 {
     for ch in 0..channels {
         ctx.model.input[ch].copy_within(samples as usize..samples as usize + PSY_INPUT_HISTORY, 0);
         let buf = ctx.buffer[ch];
-        for i in 0..samples {
-            // Safety: buf holds a full pass of stride-spaced samples
-            // (the layer3 encode contract).
-            ctx.model.input[ch][PSY_INPUT_HISTORY + i as usize] =
-                unsafe { *buf.add((i * stride) as usize) };
+        // Safety: buf holds a full pass of stride-spaced samples
+        // (the layer3 encode contract), spans samples * stride i16.
+        let src = unsafe { std::slice::from_raw_parts(buf, samples as usize * stride as usize) };
+        let dst = &mut ctx.model.input[ch][PSY_INPUT_HISTORY..PSY_INPUT_HISTORY + samples as usize];
+        if stride == 1 {
+            dst.copy_from_slice(src);
+        } else {
+            for (d, s) in dst.iter_mut().zip(src.chunks_exact(stride as usize)) {
+                *d = s[0];
+            }
         }
         ctx.buffer[ch] = unsafe {
             ctx.model.input[ch]
