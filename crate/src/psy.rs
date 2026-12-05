@@ -635,15 +635,15 @@ fn analyse_in(
         let mut sum_t: u64 = 0;
         let mut peak_t: u64 = 0;
         let mut peak: u32 = 0;
-        for k in b_start..b_end {
-            sum = sum.wrapping_add(channel.last_energy[k]);
-            if magnitude[k] > peak {
-                peak = magnitude[k];
-            }
-            sum_t = sum_t.wrapping_add(energy_t[k]);
-            if energy_t[k] > peak_t {
-                peak_t = energy_t[k];
-            }
+        for ((&le, &mg), &et) in channel.last_energy[b_start..b_end]
+            .iter()
+            .zip(&magnitude[b_start..b_end])
+            .zip(&energy_t[b_start..b_end])
+        {
+            sum = sum.wrapping_add(le);
+            peak = peak.max(mg);
+            sum_t = sum_t.wrapping_add(et);
+            peak_t = peak_t.max(et);
         }
         parts.eb_raw[b] = sum;
         parts.eb[b] = scale(log2_q16(sum), parts.unit);
@@ -945,11 +945,9 @@ fn loudness(model: &PsyModel, x: &[i32; GRANULE_SIZE]) -> i32 {
     }
     let hb = highest_bit(peak);
     let shift = if hb >= 30 { hb - 29 } else { 0 };
-    for (k, &v) in x.iter().enumerate() {
+    for (&v, &w) in x.iter().zip(model.loudness_weight.iter()) {
         let energy = ((v as i64).wrapping_mul(v as i64)) as u64;
-        sum = sum.wrapping_add(
-            ((energy >> shift as u32) as u32 as u64) * model.loudness_weight[k] as u64,
-        );
+        sum = sum.wrapping_add(((energy >> shift as u32) as u32 as u64) * w as u64);
     }
     scale(
         log2_q16(sum),
@@ -2582,18 +2580,17 @@ fn measure_noise(
     let mut peak: u64 = 0;
     let mut sum: u64 = 0;
     let mut shift: i32 = 0;
-    for k in 0..lines as usize {
-        let error = line_error(band_xrabs[k], band_ix[k], &d);
-        if error > peak {
-            peak = error;
-        }
+    let band_xrabs = &band_xrabs[..lines as usize];
+    for (&xr, &iv) in band_xrabs.iter().zip(band_ix.iter()) {
+        let error = line_error(xr, iv, &d);
+        peak = peak.max(error);
         sum = sum.wrapping_add(error.wrapping_mul(error));
     }
     if peak >> 28 != 0 {
         shift = highest_bit(peak) - 27;
         sum = 0;
-        for k in 0..lines as usize {
-            let error = line_error(band_xrabs[k], band_ix[k], &d) >> shift as u32;
+        for (&xr, &iv) in band_xrabs.iter().zip(band_ix.iter()) {
+            let error = line_error(xr, iv, &d) >> shift as u32;
             sum = sum.wrapping_add(error.wrapping_mul(error));
         }
     }
