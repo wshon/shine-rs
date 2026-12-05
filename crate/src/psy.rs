@@ -1278,7 +1278,7 @@ impl PsyModel {
     }
 
     /// The three short windows of granule g, all analysis channels.
-    fn short_model(&mut self, g: usize, stereo: bool, weight: i32) {
+    fn short_model(&mut self, g: usize, _stereo: bool, weight: i32) {
         let mut parts: [PsyPartitions; PSY_CHANNELS] =
             std::array::from_fn(|_| PsyPartitions::default());
         let mut mid = [0i32; 192];
@@ -1286,24 +1286,28 @@ impl PsyModel {
         let channels = self.channels as usize;
         let row = self.row.expect("psy row set by initialise");
         for j in 0..3 {
-            let mut xs = [[0i32; 192]; 4];
-            xs[0] = self.short_lines[0][g][j];
-            if stereo {
-                xs[1] = self.short_lines[1][g][j];
-            }
             if channels == 4 {
-                let (l, r) = (xs[0], xs[1]);
-                mid_side_spectra(&l, &r, 192, &mut mid, &mut side);
-                xs[2] = mid;
-                xs[3] = side;
+                mid_side_spectra(
+                    &self.short_lines[0][g][j],
+                    &self.short_lines[1][g][j],
+                    192,
+                    &mut mid,
+                    &mut side,
+                );
             }
             for c in 0..channels {
+                let x: &[i32] = match c {
+                    0 => &self.short_lines[0][g][j],
+                    1 => &self.short_lines[1][g][j],
+                    2 => &mid,
+                    _ => &side,
+                };
                 analyse_in(
                     &self.layout[1],
                     &self.tonal_lines_s,
                     self.kernels,
                     &mut self.channel_s[c],
-                    &xs[c],
+                    x,
                     &mut parts[c],
                 );
                 self.threshold_for(1, c, &mut parts[c]);
@@ -1335,23 +1339,27 @@ impl PsyModel {
     }
 
     /// Short history update without thresholds (last window only).
-    fn short_history(&mut self, g: usize, stereo: bool) {
-        let mut xs = [[0i32; 192]; 4];
-        xs[0] = self.short_lines[0][g][2];
-        if stereo {
-            xs[1] = self.short_lines[1][g][2];
-        }
+    fn short_history(&mut self, g: usize, _stereo: bool) {
+        let mut mid = [0i32; 192];
+        let mut side = [0i32; 192];
         if self.channels == 4 {
-            let (l, r) = (xs[0], xs[1]);
-            let mut mid = [0i32; 192];
-            let mut side = [0i32; 192];
-            mid_side_spectra(&l, &r, 192, &mut mid, &mut side);
-            xs[2] = mid;
-            xs[3] = side;
+            mid_side_spectra(
+                &self.short_lines[0][g][2],
+                &self.short_lines[1][g][2],
+                192,
+                &mut mid,
+                &mut side,
+            );
         }
         for c in 0..self.channels as usize {
+            let x: &[i32] = match c {
+                0 => &self.short_lines[0][g][2],
+                1 => &self.short_lines[1][g][2],
+                2 => &mid,
+                _ => &side,
+            };
             let mut magnitude = [0u32; 192];
-            let largest = magnitudes(&xs[c], &mut magnitude);
+            let largest = magnitudes(x, &mut magnitude);
             let shift = energy_shift(largest as u64 * largest as u64);
             let channel = &mut self.channel_s[c];
             for k in 0..192 {
