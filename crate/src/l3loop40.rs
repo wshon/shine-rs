@@ -320,12 +320,13 @@ fn quantize_coarse(
         slice[begin as usize..end as usize].fill(0);
         return 0;
     }
-    for i in begin..end {
-        let v = coarse_index(l3loop.xrabs[i as usize], fraction);
-        slice[i as usize] = v;
-        if max < v {
-            max = v;
-        }
+    for (d, &xr) in slice[begin as usize..end as usize]
+        .iter_mut()
+        .zip(&l3loop.xrabs[begin as usize..end as usize])
+    {
+        let v = coarse_index(xr, fraction);
+        *d = v;
+        max = max.max(v);
     }
     max
 }
@@ -561,11 +562,8 @@ fn count1_region(ix: *mut i32, end_in: i32, gi: &mut GrInfo) -> i32 {
     let mut i = nonzero_end(slice, end_in);
     let mut count1 = 0u32;
     let mut sums: u32 = 0;
-    while i > 3 {
-        let q0 = slice[(i - 4) as usize];
-        let q1 = slice[(i - 3) as usize];
-        let q2 = slice[(i - 2) as usize];
-        let q3 = slice[(i - 1) as usize];
+    for q in slice[..i as usize].rchunks_exact(4) {
+        let (q0, q1, q2, q3) = (q[0], q[1], q[2], q[3]);
         if (q0 | q1 | q2 | q3) > 1 {
             break;
         }
@@ -991,11 +989,14 @@ fn add_class_bits(ix: &[i32], begin: i32, end: i32, class: i32, sum: &mut ShineR
     let choice = &SHINE_HUFFMAN_CHOICE[(class & 15) as usize];
     let cost = &SHINE_HUFFMAN_CHOICE_COST[choice.offset as usize..];
     let stride = choice.stride as usize;
-    let mut i = begin;
+    // Pairwise walk over [begin, end); an odd width pairs the
+    // last element with ix[end], exactly as the index loop did.
+    let pairs = &ix[begin as usize..end as usize];
+    let tail = (pairs.len() % 2 == 1).then(|| (pairs[pairs.len() - 1], ix[end as usize]));
+    let pair_list = pairs.chunks_exact(2).map(|p| (p[0], p[1])).chain(tail);
     if class == ESCAPE_CLASS {
-        while i < end {
-            let mut x = ix[i as usize] as u32;
-            let mut y = ix[(i + 1) as usize] as u32;
+        for (x0, y0) in pair_list {
+            let (mut x, mut y) = (x0 as u32, y0 as u32);
             if x > 14 {
                 x = 15;
                 sum.escapes += 1;
@@ -1006,21 +1007,16 @@ fn add_class_bits(ix: &[i32], begin: i32, end: i32, class: i32, sum: &mut ShineR
             }
             sum.codes[0] =
                 sum.codes[0].wrapping_add(SHINE_HUFFMAN_ESCAPE_COST[(16 * x + y) as usize] as u64);
-            i += 2;
         }
     } else if choice.count <= 4 {
-        while i < end {
-            sum.codes[0] = sum.codes[0].wrapping_add(
-                cost[ix[i as usize] as usize * stride + ix[(i + 1) as usize] as usize],
-            );
-            i += 2;
+        for (x, y) in pair_list {
+            sum.codes[0] = sum.codes[0].wrapping_add(cost[x as usize * stride + y as usize]);
         }
     } else {
-        while i < end {
-            let idx = 2 * (ix[i as usize] as usize * stride + ix[(i + 1) as usize] as usize);
+        for (x, y) in pair_list {
+            let idx = 2 * (x as usize * stride + y as usize);
             sum.codes[0] = sum.codes[0].wrapping_add(cost[idx]);
             sum.codes[1] = sum.codes[1].wrapping_add(cost[idx + 1]);
-            i += 2;
         }
     }
 }
