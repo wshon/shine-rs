@@ -12,8 +12,9 @@ use crate::tables40::{
     SHINE_SLEN2_TAB,
 };
 use crate::types40::{
-    ShineGlobalConfig40, BLOCK_NORM, BLOCK_SHORT, BLOCK_START, BLOCK_STOP, GRANULE_SIZE,
-    MAX_GRANULES, MAX_STEPSIZE, SHORT_HEADROOM_STEPS,
+    L3loopState, PrivMpeg, Scalefac, ShineGlobalConfig40, SideInfo, BLOCK_NORM, BLOCK_SHORT,
+    BLOCK_START, BLOCK_STOP, GRANULE_SIZE, MAX_CHANNELS, MAX_GRANULES, MAX_STEPSIZE,
+    SHORT_HEADROOM_STEPS,
 };
 
 /// log2 in Q16 of 0 / energies are `PSY_LOG_ZERO`.
@@ -376,16 +377,44 @@ const PE_TAPS: [i32; PSY_PE_HISTORY / 2] =
     [-6812, -12400, -14171, -10218, 0, 15327, 33066, 49599, 61308];
 const PE_TAPS_SUM: i64 = 65536 + 2 * 115699;
 
-/// The model inside `config.psy`, as a raw pointer: the C code
-/// aliases it with the rest of the config throughout psy.c, and
-/// the box address is stable for the encoder's lifetime (it is
-/// set once in initialise and never replaced).
-///
-/// # Safety (internal)
-/// Only called when `config.psy.is_some()` and while no other
-/// reference to the model is live across the call.
-fn psy_ptr(config: &mut ShineGlobalConfig40) -> *mut PsyModel {
-    config.psy.as_deref_mut().expect("psy model present") as *mut PsyModel
+/// Disjoint borrows of the config fields the psy model works on,
+/// split once at each entry point. The C reaches the model (in
+/// `config.psy`) through the one global struct; safe Rust cannot
+/// borrow the model alongside the whole config, so entry points
+/// split the config into these field borrows instead (the
+/// earlier port used a raw model pointer for the same job).
+struct PsyCtx<'a> {
+    model: &'a mut PsyModel,
+    side_info: &'a mut SideInfo,
+    mpeg: &'a mut PrivMpeg,
+    wave_channels: i32,
+    l3loop: &'a mut L3loopState,
+    mdct_freq: &'a mut [[[i32; GRANULE_SIZE]; MAX_GRANULES]; MAX_CHANNELS],
+    buffer: &'a mut [*const i16; MAX_CHANNELS],
+    scalefactor: &'a mut Scalefac,
+    resv_size: i32,
+    resv_max: i32,
+    mean_bits: i32,
+}
+
+impl<'a> PsyCtx<'a> {
+    /// Split `config` into the borrows above; None at quality 0.
+    fn split(config: &'a mut ShineGlobalConfig40) -> Option<PsyCtx<'a>> {
+        let model = config.psy.as_deref_mut()?;
+        Some(PsyCtx {
+            model,
+            side_info: &mut config.side_info,
+            mpeg: &mut config.mpeg,
+            wave_channels: config.wave.channels,
+            l3loop: &mut config.l3loop,
+            mdct_freq: &mut config.mdct_freq,
+            buffer: &mut config.buffer,
+            scalefactor: &mut config.scalefactor,
+            resv_size: config.resv_size,
+            resv_max: config.resv_max,
+            mean_bits: config.mean_bits,
+        })
+    }
 }
 
 /// Number of the highest set bit, x > 0.
@@ -1426,173 +1455,172 @@ fn reads_last_short(model: &PsyModel, g: usize) -> bool {
 }
 
 /// Which granules of the frame have their short thresholds used.
-fn short_thresholds_used(config: &ShineGlobalConfig40, used: &mut [i32; MAX_GRANULES]) {
-    let model = config.psy.as_ref().expect("psy model present");
-    let granules = config.mpeg.granules_per_frame as usize;
+fn short_thresholds_used(
+    model: &PsyModel,
+    side_info: &SideInfo,
+    granules: usize,
+) -> [i32; MAX_GRANULES] {
+    let mut used = [0i32; MAX_GRANULES];
     let mut read = reads_last_short(model, granules);
     for g in (0..granules).rev() {
-        used[g] = (read || config.side_info.gr[g][0].block_type == BLOCK_SHORT) as i32;
+        used[g] = (read || side_info.gr[g][0].block_type == BLOCK_SHORT) as i32;
         read = used[g] != 0 && reads_last_short(model, g);
     }
+    used
 }
 
-/// Codes granule g as mid and side.
-fn code_mid_side(config: &mut ShineGlobalConfig40, g: usize) {
-    if config.side_info.gr[g][0].block_type == BLOCK_SHORT {
+fn code_mid_side(ctx: &mut PsyCtx<'_>, g: usize) {
+    if ctx.side_info.gr[g][0].block_type == BLOCK_SHORT {
         for k in 0..GRANULE_SIZE {
-            let l = config.mdct_freq[0][g][k] as i64;
-            let r = config.mdct_freq[1][g][k] as i64;
-            config.mdct_freq[0][g][k] = mid_side(l + r) as i32;
-            config.mdct_freq[1][g][k] = mid_side(l - r) as i32;
+            let l = ctx.mdct_freq[0][g][k] as i64;
+            let r = ctx.mdct_freq[1][g][k] as i64;
+            ctx.mdct_freq[0][g][k] = mid_side(l + r) as i32;
+            ctx.mdct_freq[1][g][k] = mid_side(l - r) as i32;
         }
     } else {
-        let model = config.psy.as_ref().expect("psy model present");
-        config.mdct_freq[0][g] = model.mid_side[g][0];
-        config.mdct_freq[1][g] = model.mid_side[g][1];
+        ctx.mdct_freq[0][g] = ctx.model.mid_side[g][0];
+        ctx.mdct_freq[1][g] = ctx.model.mid_side[g][1];
     }
 }
 
-/// Runs the model on the frame's MDCT, and codes it as mid/side
-/// when the model chooses so (C `shine_psy_frame`).
 pub fn shine_psy_frame(config: &mut ShineGlobalConfig40) {
-    let model_ptr = psy_ptr(config);
-    // Safety: the model box is stable and not replaced during the
-    // frame; `model` is the only live reference for this call.
-    let model = unsafe { &mut *model_ptr };
-    let granules = config.mpeg.granules_per_frame as usize;
-    let stereo = config.wave.channels == 2;
+    if let Some(mut ctx) = PsyCtx::split(config) {
+        frame_in(&mut ctx);
+    }
+}
+
+fn frame_in(ctx: &mut PsyCtx<'_>) {
+    let granules = ctx.mpeg.granules_per_frame as usize;
+    let stereo = ctx.wave_channels == 2;
     let mut frame_loudness = [0i32; MAX_GRANULES];
     let mut pe_lr = 0i32;
     let mut pe_ms = 0i32;
 
     for g in 0..granules {
-        let is_short = config.side_info.gr[g][0].block_type == BLOCK_SHORT;
-        for ch in 0..config.wave.channels as usize {
-            model.loudness[g][ch] = if is_short {
-                loudness(model, &model.analysis_long[ch][g])
+        let is_short = ctx.side_info.gr[g][0].block_type == BLOCK_SHORT;
+        for ch in 0..ctx.wave_channels as usize {
+            ctx.model.loudness[g][ch] = if is_short {
+                loudness(ctx.model, &ctx.model.analysis_long[ch][g])
             } else {
-                loudness(model, &config.mdct_freq[ch][g])
+                loudness(ctx.model, &ctx.mdct_freq[ch][g])
             };
         }
         frame_loudness[g] = if stereo {
-            shine_psy_log_add(model.loudness[g][0], model.loudness[g][1])
+            shine_psy_log_add(ctx.model.loudness[g][0], ctx.model.loudness[g][1])
         } else {
-            scale(model.loudness[g][0], ONE)
+            scale(ctx.model.loudness[g][0], ONE)
         };
     }
-    if model.adapt_ath != 0 {
-        adapt_ath(model, &frame_loudness, granules);
+    if ctx.model.adapt_ath != 0 {
+        adapt_ath(ctx.model, &frame_loudness, granules);
     }
-    let weight = ath_weight(model);
-    short_thresholds_used(config, &mut model.short_used);
+    let weight = ath_weight(ctx.model);
+    ctx.model.short_used = short_thresholds_used(ctx.model, ctx.side_info, granules);
 
     for g in 0..granules {
-        let typ = config.side_info.gr[g][0].block_type;
+        let typ = ctx.side_info.gr[g][0].block_type;
         let mut xs = [[0i32; GRANULE_SIZE]; 4];
         if typ == BLOCK_SHORT {
-            xs[0] = model.analysis_long[0][g];
+            xs[0] = ctx.model.analysis_long[0][g];
             if stereo {
-                xs[1] = model.analysis_long[1][g];
+                xs[1] = ctx.model.analysis_long[1][g];
             }
         } else {
-            xs[0] = config.mdct_freq[0][g];
+            xs[0] = ctx.mdct_freq[0][g];
             if stereo {
-                xs[1] = config.mdct_freq[1][g];
+                xs[1] = ctx.mdct_freq[1][g];
             }
         }
-        if model.channels == 4 {
+        if ctx.model.channels == 4 {
             let (l, r) = (xs[0], xs[1]);
             let mut mid = [0i32; GRANULE_SIZE];
             let mut side = [0i32; GRANULE_SIZE];
             mid_side_spectra(&l, &r, GRANULE_SIZE, &mut mid, &mut side);
-            model.mid_side[g][0] = mid;
-            model.mid_side[g][1] = side;
+            ctx.model.mid_side[g][0] = mid;
+            ctx.model.mid_side[g][1] = side;
             xs[2] = mid;
             xs[3] = side;
         }
-        for c in 0..model.channels as usize {
-            model.energy[g][c] = analyse_in(
-                &model.layout[0],
-                &model.tonal_lines,
-                model.kernels,
-                &mut model.channel[c],
+        for c in 0..ctx.model.channels as usize {
+            ctx.model.energy[g][c] = analyse_in(
+                &ctx.model.layout[0],
+                &ctx.model.tonal_lines,
+                ctx.model.kernels,
+                &mut ctx.model.channel[c],
                 &xs[c],
-                &mut model.parts[c],
+                &mut ctx.model.parts[c],
             );
-            let mut p = model.parts[c];
-            model.threshold_for(0, c, &mut p);
-            model.parts[c] = p;
+            let mut p = ctx.model.parts[c];
+            ctx.model.threshold_for(0, c, &mut p);
+            ctx.model.parts[c] = p;
         }
-        if model.channels == 4 {
-            let row = model.row.expect("psy row set by initialise");
+        if ctx.model.channels == 4 {
+            let row = ctx.model.row.expect("psy row set by initialise");
             ms_correction_in(
                 row,
-                model.layout[0].mld,
-                &model.ath_part,
-                &mut model.parts,
+                ctx.model.layout[0].mld,
+                &ctx.model.ath_part,
+                &mut ctx.model.parts,
                 weight,
-                model.layout[0].npart as usize,
+                ctx.model.layout[0].npart as usize,
             );
         }
-        for c in 0..model.channels as usize {
+        for c in 0..ctx.model.channels as usize {
             band_sums_in(
-                &model.layout[0],
-                &model.band_part,
-                &model.parts[c],
-                &mut model.en[g][c],
-                &mut model.thm[g][c],
+                &ctx.model.layout[0],
+                &ctx.model.band_part,
+                &ctx.model.parts[c],
+                &mut ctx.model.en[g][c],
+                &mut ctx.model.thm[g][c],
             );
-            let en = model.en[g][c];
-            let thm = model.thm[g][c];
-            model.pe[g][c] = perceptual_entropy(&en, &thm);
+            let en = ctx.model.en[g][c];
+            let thm = ctx.model.thm[g][c];
+            ctx.model.pe[g][c] = perceptual_entropy(&en, &thm);
         }
-        if model.short_used[g] != 0 {
-            model.short_model(g, stereo, weight);
+        if ctx.model.short_used[g] != 0 {
+            ctx.model.short_model(g, stereo, weight);
         } else {
-            model.short_history(g, stereo);
+            ctx.model.short_history(g, stereo);
         }
         if typ == BLOCK_SHORT {
-            for c in 0..model.channels as usize {
-                let en = model.en_s[g][c];
-                let thm = model.thm_s[g][c];
-                model.pe[g][c] = perceptual_entropy_short(&en, &thm);
+            for c in 0..ctx.model.channels as usize {
+                let en = ctx.model.en_s[g][c];
+                let thm = ctx.model.thm_s[g][c];
+                ctx.model.pe[g][c] = perceptual_entropy_short(&en, &thm);
             }
         }
-        if model.channels == 4 {
-            pe_lr += model.pe[g][0] + model.pe[g][1];
-            pe_ms += model.pe[g][2] + model.pe[g][3];
+        if ctx.model.channels == 4 {
+            pe_lr += ctx.model.pe[g][0] + ctx.model.pe[g][1];
+            pe_ms += ctx.model.pe[g][2] + ctx.model.pe[g][3];
         }
-        model.previous_type = typ;
+        ctx.model.previous_type = typ;
     }
 
     // Ties go to M/S.
-    model.ms = if model.channels == 4 && pe_ms <= pe_lr {
+    ctx.model.ms = if ctx.model.channels == 4 && pe_ms <= pe_lr {
         1
     } else {
         0
     };
-    config.mpeg.mode_ext = if model.ms != 0 { 2 } else { 0 };
-    // Safety: model_ptr still valid; re-derive the shared reference
-    // for code_mid_side's config access pattern.
-    let _ = model_ptr;
-    if model.ms != 0 {
+    ctx.mpeg.mode_ext = if ctx.model.ms != 0 { 2 } else { 0 };
+    if ctx.model.ms != 0 {
         for g in 0..granules {
-            code_mid_side(config, g);
+            code_mid_side(ctx, g);
         }
     }
 
     let mut pe_frame: i64 = 0;
     for g in 0..granules {
-        for ch in 0..config.wave.channels as usize {
-            let c = if model.ms != 0 { ch + 2 } else { ch };
-            model.allowed_distortion(weight, c, ch, g);
-            if config.side_info.gr[g][ch].block_type == BLOCK_SHORT {
-                model.allowed_distortion_short(weight, g, ch, c);
+        for ch in 0..ctx.wave_channels as usize {
+            let c = if ctx.model.ms != 0 { ch + 2 } else { ch };
+            ctx.model.allowed_distortion(weight, c, ch, g);
+            if ctx.side_info.gr[g][ch].block_type == BLOCK_SHORT {
+                ctx.model.allowed_distortion_short(weight, g, ch, c);
             }
-            pe_frame += model.pe[g][c] as i64;
+            pe_frame += ctx.model.pe[g][c] as i64;
         }
     }
-    smooth_pe(model, pe_frame);
+    smooth_pe(ctx.model, pe_frame);
 }
 
 /// eql_w weights from the ATH line, normalised to 2^32.
@@ -1775,48 +1803,54 @@ pub fn shine_psy_lowpass_lines(
 /// detection, and points `config.buffer` at the samples to code,
 /// PSY_LOOKAHEAD behind (C `shine_psy_block_types`). Returns 1.
 pub fn shine_psy_block_types(config: &mut ShineGlobalConfig40, stride: i32) -> i32 {
-    let granules = config.mpeg.granules_per_frame as usize;
-    let channels = config.wave.channels as usize;
+    let Some(mut ctx) = PsyCtx::split(config) else {
+        return stride;
+    };
+    block_types_in(&mut ctx, stride)
+}
+
+fn block_types_in(ctx: &mut PsyCtx<'_>, stride: i32) -> i32 {
+    let granules = ctx.mpeg.granules_per_frame as usize;
+    let channels = ctx.wave_channels as usize;
     let samples = (granules * GRANULE_SIZE) as i32;
-    let model_ptr = psy_ptr(config);
-    // Safety: model box stable for the call (see psy_ptr).
-    let model = unsafe { &mut *model_ptr };
-    let first = if model.granule_index == 0 { 0 } else { 1 };
+    let first = if ctx.model.granule_index == 0 { 0 } else { 1 };
     for ch in 0..channels {
-        model.input[ch].copy_within(samples as usize..samples as usize + PSY_INPUT_HISTORY, 0);
-        let buf = config.buffer[ch];
+        ctx.model.input[ch].copy_within(samples as usize..samples as usize + PSY_INPUT_HISTORY, 0);
+        let buf = ctx.buffer[ch];
         for i in 0..samples {
             // Safety: buf holds a full pass of stride-spaced samples
             // (the layer3 encode contract).
-            model.input[ch][PSY_INPUT_HISTORY + i as usize] =
+            ctx.model.input[ch][PSY_INPUT_HISTORY + i as usize] =
                 unsafe { *buf.add((i * stride) as usize) };
         }
-        config.buffer[ch] = unsafe {
-            model.input[ch]
+        ctx.buffer[ch] = unsafe {
+            ctx.model.input[ch]
                 .as_ptr()
                 .add(PSY_INPUT_HISTORY - PSY_LOOKAHEAD)
         };
     }
-    model.is_short[0] = model.is_short[granules];
-    model.attacks[0] = model.attacks[granules];
-    model.pulse[0] = model.pulse[granules];
+    ctx.model.is_short[0] = ctx.model.is_short[granules];
+    ctx.model.attacks[0] = ctx.model.attacks[granules];
+    ctx.model.pulse[0] = ctx.model.pulse[granules];
     for g in first..=(granules as i32) {
         let start = (PSY_INPUT_HISTORY as i32
             - PSY_LOOKAHEAD as i32
             - crate::psy::PSY_DETECTOR_OFFSET as i32)
             + g * GRANULE_SIZE as i32;
-        model.is_short[g as usize] = model.detect_granule(channels, start as usize, g as usize);
+        ctx.model.is_short[g as usize] =
+            ctx.model
+                .detect_granule(channels, start as usize, g as usize);
     }
-    if model.forced_short_period != 0 {
+    if ctx.model.forced_short_period != 0 {
         for g in 0..=granules {
-            let forced = forced_short(model, model.granule_index + g as i64);
-            model.is_short[g] = forced as i32;
+            let forced = forced_short(ctx.model, ctx.model.granule_index + g as i64);
+            ctx.model.is_short[g] = forced as i32;
         }
     }
     for g in 0..granules {
-        let before = model.was_short;
-        let after = model.is_short[g + 1];
-        let typ = if model.is_short[g] != 0 || (before != 0 && after != 0) {
+        let before = ctx.model.was_short;
+        let after = ctx.model.is_short[g + 1];
+        let typ = if ctx.model.is_short[g] != 0 || (before != 0 && after != 0) {
             BLOCK_SHORT
         } else if after != 0 {
             BLOCK_START
@@ -1826,11 +1860,11 @@ pub fn shine_psy_block_types(config: &mut ShineGlobalConfig40, stride: i32) -> i
             BLOCK_NORM
         };
         for ch in 0..channels {
-            config.side_info.gr[g][ch].block_type = typ;
+            ctx.side_info.gr[g][ch].block_type = typ;
         }
-        model.was_short = model.is_short[g];
+        ctx.model.was_short = ctx.model.is_short[g];
     }
-    model.granule_index += granules as i64;
+    ctx.model.granule_index += granules as i64;
     1
 }
 
@@ -2123,37 +2157,34 @@ fn largest_scalefactor(bands: &PsyBands, sb: usize) -> i32 {
 
 /// The bands of coded channel ch of granule gr, for the allocation:
 /// the long bands, or each short band of each window in coded order.
-fn select_band_layout(config: &mut ShineGlobalConfig40, gr: usize, ch: usize) {
-    let model_ptr = psy_ptr(config);
-    // Safety: model box stable for the call (see psy_ptr).
-    let model = unsafe { &mut *model_ptr };
-    let rate = config.mpeg.samplerate_index as usize;
-    let c = if model.ms != 0 { ch + 2 } else { ch };
-    model.bands.is_short = (config.side_info.gr[gr][ch].block_type == BLOCK_SHORT) as i32;
-    if model.bands.is_short == 0 {
-        model.bands.count = PSY_LONG_BANDS as i32;
-        model.bands.shaped = model.xmin_bands;
-        model.bands.log2_k = PSY_LOG2_K_LONG;
-        model.bands.edge[..=PSY_LONG_BANDS].copy_from_slice(&SHINE_SCALE_FACT_BAND_INDEX[rate]);
+fn select_band_layout(ctx: &mut PsyCtx<'_>, gr: usize, ch: usize) {
+    let rate = ctx.mpeg.samplerate_index as usize;
+    let c = if ctx.model.ms != 0 { ch + 2 } else { ch };
+    ctx.model.bands.is_short = (ctx.side_info.gr[gr][ch].block_type == BLOCK_SHORT) as i32;
+    if ctx.model.bands.is_short == 0 {
+        ctx.model.bands.count = PSY_LONG_BANDS as i32;
+        ctx.model.bands.shaped = ctx.model.xmin_bands;
+        ctx.model.bands.log2_k = PSY_LOG2_K_LONG;
+        ctx.model.bands.edge[..=PSY_LONG_BANDS].copy_from_slice(&SHINE_SCALE_FACT_BAND_INDEX[rate]);
         for sb in 0..PSY_LONG_BANDS {
-            model.bands.xmin[sb] = model.xmin[gr][ch][sb];
-            model.bands.en[sb] = model.en[gr][c][sb];
+            ctx.model.bands.xmin[sb] = ctx.model.xmin[gr][ch][sb];
+            ctx.model.bands.en[sb] = ctx.model.en[gr][c][sb];
         }
         return;
     }
-    model.bands.count = (3 * PSY_SHORT_BANDS) as i32;
-    model.bands.shaped = 3 * model.xmin_bands_s;
-    model.bands.log2_k = PSY_LOG2_K_SHORT;
+    ctx.model.bands.count = (3 * PSY_SHORT_BANDS) as i32;
+    ctx.model.bands.shaped = 3 * ctx.model.xmin_bands_s;
+    ctx.model.bands.log2_k = PSY_LOG2_K_SHORT;
     let sfb = &SHINE_SCALE_FACT_BAND_INDEX_SHORT[rate];
     for sb in 0..PSY_SHORT_BANDS {
         let width = sfb[sb + 1] - sfb[sb];
         for window in 0..3 {
-            model.bands.edge[3 * sb + window] = 3 * sfb[sb] + window as i32 * width;
-            model.bands.xmin[3 * sb + window] = model.xmin_s[gr][ch][window][sb];
-            model.bands.en[3 * sb + window] = model.en_s[gr][c][window][sb];
+            ctx.model.bands.edge[3 * sb + window] = 3 * sfb[sb] + window as i32 * width;
+            ctx.model.bands.xmin[3 * sb + window] = ctx.model.xmin_s[gr][ch][window][sb];
+            ctx.model.bands.en[3 * sb + window] = ctx.model.en_s[gr][c][window][sb];
         }
     }
-    model.bands.edge[3 * PSY_SHORT_BANDS] = GRANULE_SIZE as i32;
+    ctx.model.bands.edge[3 * PSY_SHORT_BANDS] = GRANULE_SIZE as i32;
 }
 
 fn uses_preflag(bands: &PsyBands) -> bool {
@@ -2168,22 +2199,17 @@ fn uses_preflag(bands: &PsyBands) -> bool {
 }
 
 /// Also empties the step cache, which holds the bands of one channel.
-fn select_bands(config: &mut ShineGlobalConfig40, gr: usize, ch: usize) {
-    let model_ptr = psy_ptr(config);
-    // Safety: model box stable for the call (see psy_ptr).
-    let model = unsafe { &mut *model_ptr };
-    model.steps.state = [[PSY_STEP_EMPTY; PSY_STEP_SLOTS]; PSY_ALLOCATION_BANDS];
-    select_band_layout(config, gr, ch);
-    // Safety: re-derive after select_band_layout (same box).
-    let model = unsafe { &mut *model_ptr };
-    model.bands.lsf = (config.mpeg.version != crate::encoder40::SHINE_MPEG_I) as i32;
-    model.bands.preflag = (uses_preflag(&model.bands)
-        && (model.bands.lsf == 0 || config.mpeg.bitrate <= PREFLAG_LSF_KBPS))
+fn select_bands(ctx: &mut PsyCtx<'_>, gr: usize, ch: usize) {
+    ctx.model.steps.state = [[PSY_STEP_EMPTY; PSY_STEP_SLOTS]; PSY_ALLOCATION_BANDS];
+    select_band_layout(ctx, gr, ch);
+    ctx.model.bands.lsf = (ctx.mpeg.version != crate::encoder40::SHINE_MPEG_I) as i32;
+    ctx.model.bands.preflag = (uses_preflag(&ctx.model.bands)
+        && (ctx.model.bands.lsf == 0 || ctx.mpeg.bitrate <= PREFLAG_LSF_KBPS))
         as i32;
-    let count = model.bands.count;
+    let count = ctx.model.bands.count;
     for sb in 0..count as usize {
-        let (begin, end) = (model.bands.edge[sb], model.bands.edge[sb + 1]);
-        model.bands.peak[sb] = crate::l3loop40::shine_band_peak(begin, end, config);
+        let (begin, end) = (ctx.model.bands.edge[sb], ctx.model.bands.edge[sb + 1]);
+        ctx.model.bands.peak[sb] = crate::l3loop40::shine_band_peak(begin, end, &ctx.l3loop.xrabs);
     }
 }
 
@@ -2286,56 +2312,48 @@ fn step_cached(cache: &PsyStepCache, sb: usize, step: i32) -> bool {
 
 /// Quantises band sb at a step, from the cache when it holds it.
 /// Returns the band's largest ix. A band past IX_MAX is not kept.
-fn quantize_band(config: &mut ShineGlobalConfig40, ix: *mut i32, sb: usize, step: i32) -> i32 {
-    let model_ptr = psy_ptr(config);
-    // Safety: model box stable for the call (see psy_ptr).
-    let model = unsafe { &mut *model_ptr };
+fn quantize_band(ctx: &mut PsyCtx<'_>, ix: *mut i32, sb: usize, step: i32) -> i32 {
     let slot = step_slot(step);
     let (first, end, peak) = (
-        model.bands.edge[sb],
-        model.bands.edge[sb + 1],
-        model.bands.peak[sb],
+        ctx.model.bands.edge[sb],
+        ctx.model.bands.edge[sb + 1],
+        ctx.model.bands.peak[sb],
     );
-    if step_cached(&model.steps, sb, step) {
-        let cached = model.steps.ix[slot];
+    if step_cached(&ctx.model.steps, sb, step) {
+        let cached = ctx.model.steps.ix[slot];
         let dst = ix_slice(ix);
         for k in first..end {
             dst[k as usize] = cached[k as usize] as i32;
         }
-        return model.steps.max[sb][slot];
+        return ctx.model.steps.max[sb][slot];
     }
-    let max = crate::l3loop40::shine_quantize_band(ix, first, end, step, peak, config);
-    model.steps.state[sb][slot] = PSY_STEP_EMPTY;
+    let max = crate::l3loop40::shine_quantize_band(ix, first, end, step, peak, ctx.l3loop);
+    ctx.model.steps.state[sb][slot] = PSY_STEP_EMPTY;
     if max > PSY_IX_MAX {
         return max;
     }
     {
         let src = ix_slice(ix);
         for k in first..end {
-            model.steps.ix[slot][k as usize] = src[k as usize] as u16;
+            ctx.model.steps.ix[slot][k as usize] = src[k as usize] as u16;
         }
     }
-    model.steps.step[sb][slot] = step;
-    model.steps.max[sb][slot] = max;
-    model.steps.state[sb][slot] = PSY_STEP_QUANTISED;
+    ctx.model.steps.step[sb][slot] = step;
+    ctx.model.steps.max[sb][slot] = max;
+    ctx.model.steps.state[sb][slot] = PSY_STEP_QUANTISED;
     max
 }
 
 /// Every band at its own step (q field). Returns the largest ix,
 /// above IX_MAX when a step is too small or below the exact range.
 fn quantize_granule_to(
-    config: &mut ShineGlobalConfig40,
+    ctx: &mut PsyCtx<'_>,
     ix: *mut i32,
     q: i32,
     s: &Scalefactors,
     end: &mut i32,
 ) -> i32 {
-    let model_ptr = psy_ptr(config);
-    let (count, edges) = {
-        // Safety: model box stable for the call (see psy_ptr).
-        let m = unsafe { &*model_ptr };
-        (m.bands.count, m.bands.edge)
-    };
+    let (count, edges) = (ctx.model.bands.count, ctx.model.bands.edge);
     let mut max = 0;
     *end = 0;
     for sb in 0..count as usize {
@@ -2343,7 +2361,7 @@ fn quantize_granule_to(
         if step < STEP_MIN {
             return PSY_IX_MAX + 1;
         }
-        let band_max = quantize_band(config, ix, sb, step);
+        let band_max = quantize_band(ctx, ix, sb, step);
         if band_max > max {
             max = band_max;
         }
@@ -2354,20 +2372,15 @@ fn quantize_granule_to(
     max
 }
 
-fn quantize_granule(
-    config: &mut ShineGlobalConfig40,
-    ix: *mut i32,
-    q: i32,
-    s: &Scalefactors,
-) -> i32 {
+fn quantize_granule(ctx: &mut PsyCtx<'_>, ix: *mut i32, q: i32, s: &Scalefactors) -> i32 {
     let mut end = 0;
-    quantize_granule_to(config, ix, q, s, &mut end)
+    quantize_granule_to(ctx, ix, q, s, &mut end)
 }
 
 /// The Huffman bits of the granule at step size q, or -1 if it
 /// does not fit the budget.
 fn bits_at(
-    config: &mut ShineGlobalConfig40,
+    ctx: &mut PsyCtx<'_>,
     ix: *mut i32,
     gr: usize,
     ch: usize,
@@ -2376,10 +2389,19 @@ fn bits_at(
     q: i32,
 ) -> i32 {
     let mut end = 0;
-    if quantize_granule_to(config, ix, q, s, &mut end) > PSY_IX_MAX {
+    if quantize_granule_to(ctx, ix, q, s, &mut end) > PSY_IX_MAX {
         return -1;
     }
-    let bits = crate::l3loop40::shine_count_bits_up_to(ix, end, gr, ch, config, budget);
+    let bits = crate::l3loop40::shine_count_bits_up_to(
+        ix,
+        end,
+        gr,
+        ch,
+        ctx.side_info,
+        ctx.mpeg.samplerate_index,
+        ctx.model.kernels,
+        budget,
+    );
     if bits <= budget {
         bits
     } else {
@@ -2392,7 +2414,7 @@ fn bits_at(
 /// bisecting. Returns the Huffman bits, or -1 when it does not fit
 /// even at the largest step size.
 fn fit(
-    config: &mut ShineGlobalConfig40,
+    ctx: &mut PsyCtx<'_>,
     ix: *mut i32,
     gr: usize,
     ch: usize,
@@ -2401,13 +2423,13 @@ fn fit(
     start: i32,
     q_out: &mut i32,
 ) -> i32 {
-    let largest = largest_step(config.side_info.gr[gr][ch].block_type);
+    let largest = largest_step(ctx.side_info.gr[gr][ch].block_type);
     let mut low;
     let mut high;
     let mut high_bits;
     let mut last = start;
-    let mut bits = bits_at(config, ix, gr, ch, budget, s, start);
-    let mut high_gi = config.side_info.gr[gr][ch];
+    let mut bits = bits_at(ctx, ix, gr, ch, budget, s, start);
+    let mut high_gi = ctx.side_info.gr[gr][ch];
     if bits >= 0 {
         high = start;
         high_bits = bits;
@@ -2415,13 +2437,13 @@ fn fit(
         let mut width = 1;
         while low >= STEP_MIN {
             last = low;
-            bits = bits_at(config, ix, gr, ch, budget, s, low);
+            bits = bits_at(ctx, ix, gr, ch, budget, s, low);
             if bits < 0 {
                 break;
             }
             high = low;
             high_bits = bits;
-            high_gi = config.side_info.gr[gr][ch];
+            high_gi = ctx.side_info.gr[gr][ch];
             low = if high - 2 * width < STEP_MIN - 1 {
                 STEP_MIN - 1
             } else {
@@ -2438,7 +2460,7 @@ fn fit(
                 high = largest;
             }
             last = high;
-            high_bits = bits_at(config, ix, gr, ch, budget, s, high);
+            high_bits = bits_at(ctx, ix, gr, ch, budget, s, high);
             if high_bits >= 0 {
                 break;
             }
@@ -2449,23 +2471,23 @@ fn fit(
             high = low + 2 * width;
             width *= 2;
         }
-        high_gi = config.side_info.gr[gr][ch];
+        high_gi = ctx.side_info.gr[gr][ch];
     }
     while high - low > 1 {
         let middle = low + (high - low) / 2;
         last = middle;
-        bits = bits_at(config, ix, gr, ch, budget, s, middle);
+        bits = bits_at(ctx, ix, gr, ch, budget, s, middle);
         if bits >= 0 {
             high = middle;
             high_bits = bits;
-            high_gi = config.side_info.gr[gr][ch];
+            high_gi = ctx.side_info.gr[gr][ch];
         } else {
             low = middle;
         }
     }
     if last != high {
-        quantize_granule(config, ix, high, s);
-        config.side_info.gr[gr][ch] = high_gi;
+        quantize_granule(ctx, ix, high, s);
+        ctx.side_info.gr[gr][ch] = high_gi;
     }
     *q_out = high;
     high_bits
@@ -2500,8 +2522,8 @@ fn line_error(xrabs: i32, ix: i32, d: &Dequantiser) -> u64 {
 
 /// The noise of band sb quantised at a step, log2 in the energy unit.
 fn measure_noise(
-    config: &ShineGlobalConfig40,
     bands: &PsyBands,
+    xrabs: &[i32; GRANULE_SIZE],
     ix: *const i32,
     sb: usize,
     step: i32,
@@ -2509,14 +2531,14 @@ fn measure_noise(
     let d = dequantiser(step);
     let first = bands.edge[sb];
     let lines = bands.edge[sb + 1] - first;
-    let xrabs = &config.l3loop.xrabs[first as usize..];
+    let band_xrabs = &xrabs[first as usize..];
     // Safety: ix holds the granule's quantised values (caller contract).
     let band_ix = unsafe { std::slice::from_raw_parts(ix.add(first as usize), lines as usize) };
     let mut peak: u64 = 0;
     let mut sum: u64 = 0;
     let mut shift: i32 = 0;
     for k in 0..lines as usize {
-        let error = line_error(xrabs[k], band_ix[k], &d);
+        let error = line_error(band_xrabs[k], band_ix[k], &d);
         if error > peak {
             peak = error;
         }
@@ -2526,7 +2548,7 @@ fn measure_noise(
         shift = highest_bit(peak) - 27;
         sum = 0;
         for k in 0..lines as usize {
-            let error = line_error(xrabs[k], band_ix[k], &d) >> shift as u32;
+            let error = line_error(band_xrabs[k], band_ix[k], &d) >> shift as u32;
             sum = sum.wrapping_add(error.wrapping_mul(error));
         }
     }
@@ -2536,27 +2558,17 @@ fn measure_noise(
     )
 }
 
-/// The noise of band sb of the granule as quantised in ix.
-fn noise_of_band(
-    config: &mut ShineGlobalConfig40,
-    ix: *const i32,
-    q: i32,
-    s: &Scalefactors,
-    sb: usize,
-) -> i32 {
-    let model_ptr = psy_ptr(config);
-    // Safety: model box stable for the call (see psy_ptr).
-    let model = unsafe { &mut *model_ptr };
+fn noise_of_band(ctx: &mut PsyCtx<'_>, ix: *const i32, q: i32, s: &Scalefactors, sb: usize) -> i32 {
     let step = band_step(q, s, sb);
     let slot = step_slot(step);
-    let cached = step_cached(&model.steps, sb, step);
-    if cached && model.steps.state[sb][slot] == PSY_STEP_MEASURED {
-        return model.steps.noise[sb][slot];
+    let cached = step_cached(&ctx.model.steps, sb, step);
+    if cached && ctx.model.steps.state[sb][slot] == PSY_STEP_MEASURED {
+        return ctx.model.steps.noise[sb][slot];
     }
-    let noise = measure_noise(config, &model.bands, ix, sb, step);
+    let noise = measure_noise(&ctx.model.bands, &ctx.l3loop.xrabs, ix, sb, step);
     if cached {
-        model.steps.noise[sb][slot] = noise;
-        model.steps.state[sb][slot] = PSY_STEP_MEASURED;
+        ctx.model.steps.noise[sb][slot] = noise;
+        ctx.model.steps.state[sb][slot] = PSY_STEP_MEASURED;
     }
     noise
 }
@@ -2568,30 +2580,24 @@ fn audible(bands: &PsyBands, sb: usize) -> bool {
 
 /// Whether band sb is over, and its noise above xmin in `excess`.
 fn band_over(
-    config: &mut ShineGlobalConfig40,
+    ctx: &mut PsyCtx<'_>,
     ix: *const i32,
     q: i32,
     s: &Scalefactors,
     sb: usize,
     excess: &mut i32,
 ) -> i32 {
-    let bands: &PsyBands = {
-        let model_ptr = psy_ptr(config);
-        // Safety: model box stable for the call (see psy_ptr);
-        // bands is read-only for the call's duration (as in the C).
-        unsafe { &(*model_ptr).bands }
-    };
-    if !audible(bands, sb) {
+    let (xmin, en) = (ctx.model.bands.xmin[sb], ctx.model.bands.en[sb]);
+    if xmin >= en {
         return 0;
     }
-    let noise = noise_of_band(config, ix, q, s, sb);
-    *excess = noise.wrapping_sub(bands.xmin[sb]);
-    (noise > bands.xmin[sb]) as i32
+    let noise = noise_of_band(ctx, ix, q, s, sb);
+    *excess = noise.wrapping_sub(xmin);
+    (noise > xmin) as i32
 }
 
-/// Whether the granule fits max_bits at some step with scalefactors s.
 fn fits(
-    config: &mut ShineGlobalConfig40,
+    ctx: &mut PsyCtx<'_>,
     ix: *mut i32,
     gr: usize,
     ch: usize,
@@ -2599,39 +2605,30 @@ fn fits(
     max_bits: i32,
     start: i32,
 ) -> bool {
-    let bands: &PsyBands = {
-        let model_ptr = psy_ptr(config);
-        // Safety: model box stable for the call (see psy_ptr);
-        // bands is read-only for the call's duration (as in the C).
-        unsafe { &(*model_ptr).bands }
-    };
     let mut compress = 0u32;
     let part2 = scalefactor_coding(
-        bands,
+        &ctx.model.bands,
         s,
-        config.mpeg.version == crate::encoder40::SHINE_MPEG_I,
+        ctx.mpeg.version == crate::encoder40::SHINE_MPEG_I,
         &mut compress,
     );
     let mut q = 0;
-    part2 <= max_bits && fit(config, ix, gr, ch, max_bits - part2, s, start, &mut q) >= 0
+    part2 <= max_bits && fit(ctx, ix, gr, ch, max_bits - part2, s, start, &mut q) >= 0
 }
 
 /// The largest step at which band sb alone keeps its noise within
 /// its allowed distortion. A step too small for IX_MAX counts as
 /// keeping it.
-fn band_need(config: &mut ShineGlobalConfig40, ix: *mut i32, sb: usize, largest: i32) -> i32 {
-    let bands: &PsyBands = {
-        let model_ptr = psy_ptr(config);
-        // Safety: model box stable for the call (see psy_ptr);
-        // bands is read-only for the call's duration (as in the C).
-        unsafe { &(*model_ptr).bands }
-    };
+fn band_need(ctx: &mut PsyCtx<'_>, ix: *mut i32, sb: usize, largest: i32) -> i32 {
     let mut low = STEP_MIN;
     let mut high = largest + 1;
     while high - low > 1 {
         let middle = low + (high - low) / 2;
-        let max = quantize_band(config, ix, sb, middle);
-        if max > PSY_IX_MAX || measure_noise(config, bands, ix, sb, middle) <= bands.xmin[sb] {
+        let max = quantize_band(ctx, ix, sb, middle);
+        if max > PSY_IX_MAX
+            || measure_noise(&ctx.model.bands, &ctx.l3loop.xrabs, ix, sb, middle)
+                <= ctx.model.bands.xmin[sb]
+        {
             low = middle;
         } else {
             high = middle;
@@ -2667,28 +2664,17 @@ fn scalefactors_from_needs(
 }
 
 /// The scalefactors a SHORT granule starts its outer loop from.
-fn short_start(
-    config: &mut ShineGlobalConfig40,
-    ix: *mut i32,
-    gr: usize,
-    ch: usize,
-    s: &mut Scalefactors,
-) {
-    let bands: &PsyBands = {
-        let model_ptr = psy_ptr(config);
-        // Safety: model box stable for the call (see psy_ptr);
-        // bands is read-only for the call's duration (as in the C).
-        unsafe { &(*model_ptr).bands }
-    };
-    let largest = largest_step(config.side_info.gr[gr][ch].block_type);
+fn short_start(ctx: &mut PsyCtx<'_>, ix: *mut i32, gr: usize, ch: usize, s: &mut Scalefactors) {
+    let largest = largest_step(ctx.side_info.gr[gr][ch].block_type);
     let mut need = [NEED_NONE; PSY_ALLOCATION_BANDS];
     let mut reference = STEP_MIN;
     let mut any = false;
-    for sb in 0..bands.shaped as usize {
-        if bands.xmin[sb] >= bands.en[sb] {
+    let shaped = ctx.model.bands.shaped as usize;
+    for sb in 0..shaped {
+        if ctx.model.bands.xmin[sb] >= ctx.model.bands.en[sb] {
             continue;
         }
-        need[sb] = band_need(config, ix, sb, largest);
+        need[sb] = band_need(ctx, ix, sb, largest);
         if need[sb] > reference {
             reference = need[sb];
         }
@@ -2698,9 +2684,9 @@ fn short_start(
         return;
     }
     s.scale = 0;
-    if scalefactors_from_needs(bands, &need, reference, s) != 0 {
+    if scalefactors_from_needs(&ctx.model.bands, &need, reference, s) != 0 {
         s.scale = 1;
-        scalefactors_from_needs(bands, &need, reference, s);
+        scalefactors_from_needs(&ctx.model.bands, &need, reference, s);
     }
 }
 
@@ -2732,24 +2718,26 @@ fn amplify(bands: &PsyBands, s: &mut Scalefactors, over: &[i32], bands_count: us
 /// Per-granule bit budget from perceptual entropy (C
 /// `shine_psy_granule_bits`).
 pub fn shine_psy_granule_bits(config: &mut ShineGlobalConfig40, gr: i32) {
+    let mut ctx = PsyCtx::split(config).expect("psy model present");
+    granule_bits_in(&mut ctx, gr)
+}
+
+fn granule_bits_in(ctx: &mut PsyCtx<'_>, gr: i32) {
     let gr = gr as usize;
-    let model_ptr = psy_ptr(config);
-    // Safety: model box stable for the call (see psy_ptr).
-    let model = unsafe { &mut *model_ptr };
-    let channels = config.wave.channels;
-    let base = if model.ms != 0 { 2 } else { 0 };
-    let pe_granule = model.pe[gr][base] as i64
+    let channels = ctx.wave_channels;
+    let base = if ctx.model.ms != 0 { 2 } else { 0 };
+    let pe_granule = ctx.model.pe[gr][base] as i64
         + if channels == 2 {
-            model.pe[gr][base + 1] as i64
+            ctx.model.pe[gr][base + 1] as i64
         } else {
             0
         };
-    let mean = config.mean_bits as i64;
-    let reservoir = config.resv_size;
+    let mean = ctx.mean_bits as i64;
+    let reservoir = ctx.resv_size;
     let mut change: i64 = 0;
-    if model.pe_filter > 0 {
-        change = mean * PE_TAPS_SUM * config.mpeg.granules_per_frame as i64 * pe_granule
-            / model.pe_filter
+    if ctx.model.pe_filter > 0 {
+        change = mean * PE_TAPS_SUM * ctx.mpeg.granules_per_frame as i64 * pe_granule
+            / ctx.model.pe_filter
             - mean;
     }
     let limit = (reservoir >> RESV_SPEND_SHIFT) as i64;
@@ -2760,10 +2748,10 @@ pub fn shine_psy_granule_bits(config: &mut ShineGlobalConfig40, gr: i32) {
     } else {
         limit
     };
-    model.reservoir[gr] = reservoir;
-    model.granule_bits[gr] = (mean + change) as i32;
-    if model.granule_bits[gr] > channels * PART2_3_MAX {
-        model.granule_bits[gr] = channels * PART2_3_MAX;
+    ctx.model.reservoir[gr] = reservoir;
+    ctx.model.granule_bits[gr] = (mean + change) as i32;
+    if ctx.model.granule_bits[gr] > channels * PART2_3_MAX {
+        ctx.model.granule_bits[gr] = channels * PART2_3_MAX;
     }
 }
 
@@ -2828,7 +2816,7 @@ pub fn shine_psy_channel_bits(config: &ShineGlobalConfig40, gr: i32, ch: i32) ->
 /// band over and uses floor_bits to ceiling_bits Huffman bits.
 /// Leaves it quantised in ix and counted in gi.
 fn under_at(
-    config: &mut ShineGlobalConfig40,
+    ctx: &mut PsyCtx<'_>,
     ix: *mut i32,
     gr: usize,
     ch: usize,
@@ -2839,21 +2827,26 @@ fn under_at(
     bits: &mut i32,
 ) -> i32 {
     let mut end = 0;
-    if quantize_granule_to(config, ix, q, s, &mut end) > PSY_IX_MAX {
+    if quantize_granule_to(ctx, ix, q, s, &mut end) > PSY_IX_MAX {
         return 0;
     }
-    *bits = crate::l3loop40::shine_count_bits_up_to(ix, end, gr, ch, config, ceiling_bits);
+    *bits = crate::l3loop40::shine_count_bits_up_to(
+        ix,
+        end,
+        gr,
+        ch,
+        ctx.side_info,
+        ctx.mpeg.samplerate_index,
+        ctx.model.kernels,
+        ceiling_bits,
+    );
     if *bits < floor_bits || *bits > ceiling_bits {
         return 0;
     }
-    let shaped = {
-        let model_ptr = psy_ptr(config);
-        // Safety: model box stable for the call (see psy_ptr).
-        unsafe { (*model_ptr).bands.shaped }
-    };
+    let shaped = ctx.model.bands.shaped;
     for sb in 0..shaped as usize {
         let mut excess = 0;
-        if band_over(config, ix, q, s, sb, &mut excess) != 0 {
+        if band_over(ctx, ix, q, s, sb, &mut excess) != 0 {
             return 0;
         }
     }
@@ -2869,35 +2862,33 @@ pub fn shine_psy_allocate(
     ch: i32,
     max_bits: i32,
 ) -> i32 {
+    let mut ctx = PsyCtx::split(config).expect("psy model present");
+    allocate_in(&mut ctx, ix, gr, ch, max_bits)
+}
+
+fn allocate_in(ctx: &mut PsyCtx<'_>, ix: *mut i32, gr: i32, ch: i32, max_bits: i32) -> i32 {
     let gr = gr as usize;
     let ch = ch as usize;
-    select_bands(config, gr, ch);
-    let model_ptr = psy_ptr(config);
-    let (bands_count, is_short, lsf) = {
-        // Safety: model box stable for the call (see psy_ptr).
-        let m = unsafe { &*model_ptr };
-        (m.bands.shaped, m.bands.is_short, m.bands.lsf)
-    };
+    select_bands(ctx, gr, ch);
+    let (bands_count, is_short, lsf) = (
+        ctx.model.bands.shaped,
+        ctx.model.bands.is_short,
+        ctx.model.bands.lsf,
+    );
     let mut s = Scalefactors {
-        pre: {
-            // Safety: model box stable for the call (see psy_ptr).
-            unsafe { (*model_ptr).bands.preflag }
-        },
+        pre: ctx.model.bands.preflag,
         ..Default::default()
     };
     let mut best_s = s;
-    let mut best_gi = config.side_info.gr[gr][ch];
+    let mut best_gi = ctx.side_info.gr[gr][ch];
     let mut best_ix = [0i32; GRANULE_SIZE];
-    let mut best_q = largest_step(config.side_info.gr[gr][ch].block_type);
+    let mut best_q = largest_step(ctx.side_info.gr[gr][ch].block_type);
     // Kept only if no attempt can be made: silence at the largest step.
-    let last_step = {
-        // Safety: model box stable for the call (see psy_ptr).
-        unsafe { (*model_ptr).last_step[ch] }
-    };
+    let last_step = ctx.model.last_step[ch];
     let mut q = last_step.min(best_q);
     if is_short != 0 && lsf == 0 {
-        short_start(config, ix, gr, ch, &mut s);
-        if !fits(config, ix, gr, ch, &s, max_bits, q) {
+        short_start(ctx, ix, gr, ch, &mut s);
+        if !fits(ctx, ix, gr, ch, &s, max_bits, q) {
             s = Scalefactors::default();
         }
     }
@@ -2908,29 +2899,24 @@ pub fn shine_psy_allocate(
     for _attempt in 0..OUTER_ATTEMPTS {
         let mut over = [0i32; PSY_ALLOCATION_BANDS];
         let mut any_over = false;
-        let bands: &PsyBands = {
-            // Safety: model box stable for the call (see psy_ptr);
-            // bands is read-only for the call's duration (as in the C).
-            unsafe { &(*model_ptr).bands }
-        };
         let mut compress: u32 = 0;
         let part2 = scalefactor_coding(
-            bands,
+            &ctx.model.bands,
             &s,
-            config.mpeg.version == crate::encoder40::SHINE_MPEG_I,
+            ctx.mpeg.version == crate::encoder40::SHINE_MPEG_I,
             &mut compress,
         );
         let mut distortion: i64 = 0;
         if part2 > max_bits {
             break;
         }
-        let bits = fit(config, ix, gr, ch, max_bits - part2, &s, q, &mut q);
+        let bits = fit(ctx, ix, gr, ch, max_bits - part2, &s, q, &mut q);
         if bits < 0 {
             break;
         }
         for sb in 0..bands_count as usize {
             let mut excess = 0;
-            over[sb] = band_over(config, ix, q, &s, sb, &mut excess);
+            over[sb] = band_over(ctx, ix, q, &s, sb, &mut excess);
             if over[sb] != 0 {
                 distortion += excess as i64;
                 any_over = true;
@@ -2943,18 +2929,18 @@ pub fn shine_psy_allocate(
             best_bits = bits;
             best_part2 = part2;
             best_compress = compress;
-            best_gi = config.side_info.gr[gr][ch];
+            best_gi = ctx.side_info.gr[gr][ch];
             best_ix.copy_from_slice(ix_slice(ix));
         }
         if !any_over {
             break;
         }
-        if amplify(bands, &mut s, &over, bands_count as usize) == 0 {
+        if amplify(&ctx.model.bands, &mut s, &over, bands_count as usize) == 0 {
             break;
         }
         let mut all_amplified = true;
         for sb in 0..bands_count as usize {
-            all_amplified &= s.sf[sb] > 0 || !audible(bands, sb);
+            all_amplified &= s.sf[sb] > 0 || !audible(&ctx.model.bands, sb);
         }
         if all_amplified {
             break;
@@ -2963,15 +2949,15 @@ pub fn shine_psy_allocate(
 
     // With no band over, a larger step size that keeps it so, as
     // far as the reservoir has room for what it leaves.
-    if best_distortion == 0 && config.resv_size < config.resv_max {
-        let floor_bits = best_bits - (config.resv_max - config.resv_size);
+    if best_distortion == 0 && ctx.resv_size < ctx.resv_max {
+        let floor_bits = best_bits - (ctx.resv_max - ctx.resv_size);
         let mut low = best_q;
-        let mut high = largest_step(config.side_info.gr[gr][ch].block_type) + 1;
+        let mut high = largest_step(ctx.side_info.gr[gr][ch].block_type) + 1;
         let mut bits: i32 = 0;
         while high - low > 1 {
             let middle = low + (high - low) / 2;
             if under_at(
-                config, ix, gr, ch, middle, &best_s, floor_bits, best_bits, &mut bits,
+                ctx, ix, gr, ch, middle, &best_s, floor_bits, best_bits, &mut bits,
             ) != 0
             {
                 low = middle;
@@ -2981,31 +2967,32 @@ pub fn shine_psy_allocate(
         }
         if low > best_q
             && under_at(
-                config, ix, gr, ch, low, &best_s, floor_bits, best_bits, &mut bits,
+                ctx, ix, gr, ch, low, &best_s, floor_bits, best_bits, &mut bits,
             ) != 0
         {
             best_q = low;
             best_bits = bits;
-            best_gi = config.side_info.gr[gr][ch];
+            best_gi = ctx.side_info.gr[gr][ch];
             best_ix.copy_from_slice(ix_slice(ix));
         }
     }
 
-    config.side_info.gr[gr][ch] = best_gi;
-    // Safety: model box stable for the call (see psy_ptr).
-    unsafe { (*model_ptr).last_step[ch] = best_q };
+    ctx.side_info.gr[gr][ch] = best_gi;
+    ctx.model.last_step[ch] = best_q;
     ix_slice(ix).copy_from_slice(&best_ix);
     if best_distortion >= 0 {
-        let sums_ptr = {
-            // Safety: model box stable for the call (see psy_ptr).
-            unsafe { std::ptr::addr_of_mut!((*model_ptr).region_sums) }
-        };
-        // Safety: sums_ptr points into the stable model box.
-        best_bits =
-            crate::l3loop40::shine_count_bits_split(ix, gr, ch, config, unsafe { &mut *sums_ptr });
+        best_bits = crate::l3loop40::shine_count_bits_split(
+            ix,
+            gr,
+            ch,
+            ctx.side_info,
+            ctx.mpeg.samplerate_index,
+            ctx.model.kernels,
+            &mut ctx.model.region_sums,
+        );
     }
     {
-        let gi = &mut config.side_info.gr[gr][ch];
+        let gi = &mut ctx.side_info.gr[gr][ch];
         gi.quantizer_step_size = best_q;
         gi.scalefac_scale = best_s.scale as u32;
         gi.preflag = best_s.pre as u32;
@@ -3013,11 +3000,11 @@ pub fn shine_psy_allocate(
         gi.part2_length = best_part2 as u32;
     }
     for sb in 0..PSY_LONG_BANDS {
-        config.scalefactor.l[gr][ch][sb] = if is_short != 0 { 0 } else { best_s.sf[sb] };
+        ctx.scalefactor.l[gr][ch][sb] = if is_short != 0 { 0 } else { best_s.sf[sb] };
     }
     for sb in 0..PSY_SHORT_BANDS {
         for window in 0..3 {
-            config.scalefactor.s[gr][ch][sb][window] = if is_short != 0 {
+            ctx.scalefactor.s[gr][ch][sb][window] = if is_short != 0 {
                 best_s.sf[3 * sb + window]
             } else {
                 0
