@@ -11,10 +11,12 @@ pub mod error;
 pub mod huffman;
 pub mod mdct;
 pub mod mp3_encoder;
+pub mod psy_tables;
 pub mod quantization;
 pub mod reservoir;
 pub mod subband;
 pub mod tables;
+pub mod tables40;
 pub mod types;
 
 #[cfg(feature = "diagnostics")]
