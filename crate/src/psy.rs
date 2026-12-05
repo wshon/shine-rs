@@ -2340,8 +2340,16 @@ fn quantize_band(ctx: &mut PsyCtx<'_>, ix: *mut i32, sb: usize, step: i32) -> i3
     if step_cached(&ctx.model.steps, sb, step) {
         let cached = &ctx.model.steps.ix[slot];
         let dst = ix_slice(ix);
-        for k in first..end {
-            dst[k as usize] = cached[k as usize] as i32;
+        // Fixed 8-wide chunks: the widening copy vectorises
+        // (pmovzxwd) where the dynamic-trip loop stays scalar.
+        let mut dch = dst[first as usize..end as usize].chunks_exact_mut(8);
+        let mut sch = cached[first as usize..end as usize].chunks_exact(8);
+        for (d, s) in (&mut dch).zip(&mut sch) {
+            let wide: [i32; 8] = core::array::from_fn(|i| s[i] as i32);
+            d.copy_from_slice(&wide);
+        }
+        for (d, s) in dch.into_remainder().iter_mut().zip(sch.remainder()) {
+            *d = *s as i32;
         }
         return ctx.model.steps.max[sb][slot];
     }
@@ -2352,8 +2360,14 @@ fn quantize_band(ctx: &mut PsyCtx<'_>, ix: *mut i32, sb: usize, step: i32) -> i3
     }
     {
         let src = ix_slice(ix);
-        for k in first..end {
-            ctx.model.steps.ix[slot][k as usize] = src[k as usize] as u16;
+        let mut dch = ctx.model.steps.ix[slot][first as usize..end as usize].chunks_exact_mut(8);
+        let mut sch = src[first as usize..end as usize].chunks_exact(8);
+        for (d, s) in (&mut dch).zip(&mut sch) {
+            let narrow: [u16; 8] = core::array::from_fn(|i| s[i] as u16);
+            d.copy_from_slice(&narrow);
+        }
+        for (d, s) in dch.into_remainder().iter_mut().zip(sch.remainder()) {
+            *d = *s as u16;
         }
     }
     ctx.model.steps.step[sb][slot] = step;
