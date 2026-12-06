@@ -87,11 +87,9 @@ pub struct PrivMpeg {
     pub original: i32,
 }
 
-/// Quantizer loop state (C `l3loop_t`). `xr` points into
-/// `mdct_freq` of the granule being coded.
+/// Quantizer loop state (C `l3loop_t`).
 #[derive(Debug, Clone)]
 pub struct L3loopState {
-    pub xr: *const i32,
     pub xrabs: [i32; GRANULE_SIZE],
     pub xrmax: i32,
     pub run_peak: [i32; GRANULE_SIZE / QUANT_RUN_LINES],
@@ -101,27 +99,11 @@ pub struct L3loopState {
 impl Default for L3loopState {
     fn default() -> Self {
         Self {
-            xr: std::ptr::null(),
             xrabs: [0; GRANULE_SIZE],
             xrmax: 0,
             run_peak: Default::default(),
             quant_threshold: [[0; QUANT_DIRECT_LEVELS + 1]; 128],
         }
-    }
-}
-
-// The raw pointer is never shared across threads by the encoder.
-unsafe impl Send for L3loopState {}
-
-impl L3loopState {
-    /// Read xr[i].
-    ///
-    /// # Safety
-    /// The caller must have set `xr` to a live granule of
-    /// `mdct_freq` (shine_iteration_loop does) with at least
-    /// GRANULE_SIZE elements.
-    pub unsafe fn xr_at(&self, i: usize) -> i32 {
-        unsafe { *self.xr.add(i) }
     }
 }
 

@@ -383,7 +383,7 @@ const PE_TAPS_SUM: i64 = 65536 + 2 * 115699;
 /// borrow the model alongside the whole config, so entry points
 /// split the config into these field borrows instead (the
 /// earlier port used a raw model pointer for the same job).
-struct PsyCtx<'a> {
+pub struct PsyCtx<'a> {
     model: &'a mut PsyModel,
     side_info: &'a mut SideInfo,
     mpeg: &'a mut PrivMpeg,
@@ -399,21 +399,52 @@ struct PsyCtx<'a> {
 
 impl<'a> PsyCtx<'a> {
     /// Split `config` into the borrows above; None at quality 0.
-    fn split(config: &'a mut ShineGlobalConfig40) -> Option<PsyCtx<'a>> {
+    pub(crate) fn split(config: &'a mut ShineGlobalConfig40) -> Option<PsyCtx<'a>> {
         let model = config.psy.as_deref_mut()?;
-        Some(PsyCtx {
+        Some(Self::split_fields(
             model,
-            side_info: &mut config.side_info,
-            mpeg: &mut config.mpeg,
-            wave_channels: config.wave.channels,
-            l3loop: &mut config.l3loop,
-            mdct_freq: &mut config.mdct_freq,
-            buffer: &mut config.buffer,
-            scalefactor: &mut config.scalefactor,
-            resv_size: config.resv_size,
-            resv_max: config.resv_max,
-            mean_bits: config.mean_bits,
-        })
+            &mut config.side_info,
+            &mut config.mpeg,
+            config.wave.channels,
+            &mut config.l3loop,
+            &mut config.mdct_freq,
+            &mut config.buffer,
+            &mut config.scalefactor,
+            config.resv_size,
+            config.resv_max,
+            config.mean_bits,
+        ))
+    }
+
+    /// Build the context from already-split config fields (for
+    /// callers that also borrow `config.l3_enc` for the ix slice).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn split_fields(
+        model: &'a mut PsyModel,
+        side_info: &'a mut SideInfo,
+        mpeg: &'a mut PrivMpeg,
+        wave_channels: i32,
+        l3loop: &'a mut L3loopState,
+        mdct_freq: &'a mut [[[i32; GRANULE_SIZE]; MAX_GRANULES]; MAX_CHANNELS],
+        buffer: &'a mut [*const i16; MAX_CHANNELS],
+        scalefactor: &'a mut Scalefac,
+        resv_size: i32,
+        resv_max: i32,
+        mean_bits: i32,
+    ) -> PsyCtx<'a> {
+        PsyCtx {
+            model,
+            side_info,
+            mpeg,
+            wave_channels,
+            l3loop,
+            mdct_freq,
+            buffer,
+            scalefactor,
+            resv_size,
+            resv_max,
+            mean_bits,
+        }
     }
 }
 
@@ -2164,12 +2195,6 @@ const PRETAB: [i32; PSY_LONG_BANDS] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 3, 2, 0,
 ];
 
-/// The quantised values of one granule (the C `int *` contract).
-fn ix_slice(ix: *mut i32) -> &'static mut [i32] {
-    // Safety: callers pass the encoder's 576-value ix buffer.
-    unsafe { std::slice::from_raw_parts_mut(ix, GRANULE_SIZE) }
-}
-
 fn largest_scalefactor(bands: &PsyBands, sb: usize) -> i32 {
     if bands.is_short != 0 {
         return if sb < 18 { 15 } else { 7 };
@@ -2343,7 +2368,7 @@ fn step_cached(cache: &PsyStepCache, sb: usize, step: i32) -> bool {
 /// Quantises band sb at a step, from the cache when it holds it.
 /// Returns the band's largest ix. A band past IX_MAX is not kept.
 #[inline(always)]
-fn quantize_band(ctx: &mut PsyCtx<'_>, ix: *mut i32, sb: usize, step: i32) -> i32 {
+fn quantize_band(ctx: &mut PsyCtx<'_>, ix: &mut [i32], sb: usize, step: i32) -> i32 {
     let slot = step_slot(step);
     let (first, end, peak) = (
         ctx.model.bands.edge[sb],
@@ -2352,16 +2377,16 @@ fn quantize_band(ctx: &mut PsyCtx<'_>, ix: *mut i32, sb: usize, step: i32) -> i3
     );
     if step_cached(&ctx.model.steps, sb, step) {
         let cached = &ctx.model.steps.ix[slot];
-        let dst = ix_slice(ix);
+        let dst = ix;
         // Fixed 8-wide chunks: the widening copy vectorises
         // (pmovzxwd) where the dynamic-trip loop stays scalar.
-        let mut dch = dst[first as usize..end as usize].chunks_exact_mut(8);
-        let mut sch = cached[first as usize..end as usize].chunks_exact(8);
-        for (d, s) in (&mut dch).zip(&mut sch) {
+        let (dch, drem) = dst[first as usize..end as usize].as_chunks_mut::<8>();
+        let (sch, srem) = cached[first as usize..end as usize].as_chunks::<8>();
+        for (d, s) in dch.iter_mut().zip(sch) {
             let wide: [i32; 8] = core::array::from_fn(|i| s[i] as i32);
             d.copy_from_slice(&wide);
         }
-        for (d, s) in dch.into_remainder().iter_mut().zip(sch.remainder()) {
+        for (d, s) in drem.iter_mut().zip(srem) {
             *d = *s as i32;
         }
         return ctx.model.steps.max[sb][slot];
@@ -2372,14 +2397,15 @@ fn quantize_band(ctx: &mut PsyCtx<'_>, ix: *mut i32, sb: usize, step: i32) -> i3
         return max;
     }
     {
-        let src = ix_slice(ix);
-        let mut dch = ctx.model.steps.ix[slot][first as usize..end as usize].chunks_exact_mut(8);
-        let mut sch = src[first as usize..end as usize].chunks_exact(8);
-        for (d, s) in (&mut dch).zip(&mut sch) {
+        let src = ix;
+        let (dch, drem) =
+            ctx.model.steps.ix[slot][first as usize..end as usize].as_chunks_mut::<8>();
+        let (sch, srem) = src[first as usize..end as usize].as_chunks::<8>();
+        for (d, s) in dch.iter_mut().zip(sch) {
             let narrow: [u16; 8] = core::array::from_fn(|i| s[i] as u16);
             d.copy_from_slice(&narrow);
         }
-        for (d, s) in dch.into_remainder().iter_mut().zip(sch.remainder()) {
+        for (d, s) in drem.iter_mut().zip(srem) {
             *d = *s as u16;
         }
     }
@@ -2393,7 +2419,7 @@ fn quantize_band(ctx: &mut PsyCtx<'_>, ix: *mut i32, sb: usize, step: i32) -> i3
 /// above IX_MAX when a step is too small or below the exact range.
 fn quantize_granule_to(
     ctx: &mut PsyCtx<'_>,
-    ix: *mut i32,
+    ix: &mut [i32],
     q: i32,
     s: &Scalefactors,
     end: &mut i32,
@@ -2417,7 +2443,7 @@ fn quantize_granule_to(
     max
 }
 
-fn quantize_granule(ctx: &mut PsyCtx<'_>, ix: *mut i32, q: i32, s: &Scalefactors) -> i32 {
+fn quantize_granule(ctx: &mut PsyCtx<'_>, ix: &mut [i32], q: i32, s: &Scalefactors) -> i32 {
     let mut end = 0;
     quantize_granule_to(ctx, ix, q, s, &mut end)
 }
@@ -2426,7 +2452,7 @@ fn quantize_granule(ctx: &mut PsyCtx<'_>, ix: *mut i32, q: i32, s: &Scalefactors
 /// does not fit the budget.
 fn bits_at(
     ctx: &mut PsyCtx<'_>,
-    ix: *mut i32,
+    ix: &mut [i32],
     gr: usize,
     ch: usize,
     budget: i32,
@@ -2460,7 +2486,7 @@ fn bits_at(
 /// even at the largest step size.
 fn fit(
     ctx: &mut PsyCtx<'_>,
-    ix: *mut i32,
+    ix: &mut [i32],
     gr: usize,
     ch: usize,
     budget: i32,
@@ -2570,7 +2596,7 @@ fn line_error(xrabs: i32, ix: i32, d: &Dequantiser) -> u64 {
 fn measure_noise(
     bands: &PsyBands,
     xrabs: &[i32; GRANULE_SIZE],
-    ix: *const i32,
+    ix: &[i32],
     sb: usize,
     step: i32,
 ) -> i32 {
@@ -2578,8 +2604,7 @@ fn measure_noise(
     let first = bands.edge[sb];
     let lines = bands.edge[sb + 1] - first;
     let band_xrabs = &xrabs[first as usize..];
-    // Safety: ix holds the granule's quantised values (caller contract).
-    let band_ix = unsafe { std::slice::from_raw_parts(ix.add(first as usize), lines as usize) };
+    let band_ix = &ix[first as usize..first as usize + lines as usize];
     let mut peak: u64 = 0;
     let mut sum: u64 = 0;
     let mut shift: i32 = 0;
@@ -2603,7 +2628,7 @@ fn measure_noise(
     )
 }
 
-fn noise_of_band(ctx: &mut PsyCtx<'_>, ix: *const i32, q: i32, s: &Scalefactors, sb: usize) -> i32 {
+fn noise_of_band(ctx: &mut PsyCtx<'_>, ix: &[i32], q: i32, s: &Scalefactors, sb: usize) -> i32 {
     let step = band_step(q, s, sb);
     let slot = step_slot(step);
     let cached = step_cached(&ctx.model.steps, sb, step);
@@ -2626,7 +2651,7 @@ fn audible(bands: &PsyBands, sb: usize) -> bool {
 /// Whether band sb is over, and its noise above xmin in `excess`.
 fn band_over(
     ctx: &mut PsyCtx<'_>,
-    ix: *const i32,
+    ix: &[i32],
     q: i32,
     s: &Scalefactors,
     sb: usize,
@@ -2643,7 +2668,7 @@ fn band_over(
 
 fn fits(
     ctx: &mut PsyCtx<'_>,
-    ix: *mut i32,
+    ix: &mut [i32],
     gr: usize,
     ch: usize,
     s: &Scalefactors,
@@ -2664,7 +2689,7 @@ fn fits(
 /// The largest step at which band sb alone keeps its noise within
 /// its allowed distortion. A step too small for IX_MAX counts as
 /// keeping it.
-fn band_need(ctx: &mut PsyCtx<'_>, ix: *mut i32, sb: usize, largest: i32) -> i32 {
+fn band_need(ctx: &mut PsyCtx<'_>, ix: &mut [i32], sb: usize, largest: i32) -> i32 {
     let mut low = STEP_MIN;
     let mut high = largest + 1;
     while high - low > 1 {
@@ -2709,7 +2734,7 @@ fn scalefactors_from_needs(
 }
 
 /// The scalefactors a SHORT granule starts its outer loop from.
-fn short_start(ctx: &mut PsyCtx<'_>, ix: *mut i32, gr: usize, ch: usize, s: &mut Scalefactors) {
+fn short_start(ctx: &mut PsyCtx<'_>, ix: &mut [i32], gr: usize, ch: usize, s: &mut Scalefactors) {
     let largest = largest_step(ctx.side_info.gr[gr][ch].block_type);
     let mut need = [NEED_NONE; PSY_ALLOCATION_BANDS];
     let mut reference = STEP_MIN;
@@ -2862,7 +2887,7 @@ pub fn shine_psy_channel_bits(config: &ShineGlobalConfig40, gr: i32, ch: i32) ->
 /// Leaves it quantised in ix and counted in gi.
 fn under_at(
     ctx: &mut PsyCtx<'_>,
-    ix: *mut i32,
+    ix: &mut [i32],
     gr: usize,
     ch: usize,
     q: i32,
@@ -2901,17 +2926,16 @@ fn under_at(
 /// The noise allocation of the model (C `shine_psy_allocate`).
 /// Returns the granule's part2+part3 length.
 pub fn shine_psy_allocate(
-    config: &mut ShineGlobalConfig40,
-    ix: *mut i32,
+    ctx: &mut PsyCtx<'_>,
+    ix: &mut [i32],
     gr: i32,
     ch: i32,
     max_bits: i32,
 ) -> i32 {
-    let mut ctx = PsyCtx::split(config).expect("psy model present");
-    allocate_in(&mut ctx, ix, gr, ch, max_bits)
+    allocate_in(ctx, ix, gr, ch, max_bits)
 }
 
-fn allocate_in(ctx: &mut PsyCtx<'_>, ix: *mut i32, gr: i32, ch: i32, max_bits: i32) -> i32 {
+fn allocate_in(ctx: &mut PsyCtx<'_>, ix: &mut [i32], gr: i32, ch: i32, max_bits: i32) -> i32 {
     let gr = gr as usize;
     let ch = ch as usize;
     select_bands(ctx, gr, ch);
@@ -2975,7 +2999,7 @@ fn allocate_in(ctx: &mut PsyCtx<'_>, ix: *mut i32, gr: i32, ch: i32, max_bits: i
             best_part2 = part2;
             best_compress = compress;
             best_gi = ctx.side_info.gr[gr][ch];
-            best_ix.copy_from_slice(ix_slice(ix));
+            best_ix.copy_from_slice(ix);
         }
         if !any_over {
             break;
@@ -3018,13 +3042,13 @@ fn allocate_in(ctx: &mut PsyCtx<'_>, ix: *mut i32, gr: i32, ch: i32, max_bits: i
             best_q = low;
             best_bits = bits;
             best_gi = ctx.side_info.gr[gr][ch];
-            best_ix.copy_from_slice(ix_slice(ix));
+            best_ix.copy_from_slice(ix);
         }
     }
 
     ctx.side_info.gr[gr][ch] = best_gi;
     ctx.model.last_step[ch] = best_q;
-    ix_slice(ix).copy_from_slice(&best_ix);
+    ix.copy_from_slice(&best_ix);
     if best_distortion >= 0 {
         best_bits = crate::l3loop40::shine_count_bits_split(
             ix,

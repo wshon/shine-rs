@@ -1,12 +1,9 @@
 //! Quantizer iteration loop and Huffman bit counting (Shine 4.0
 //! `l3loop.c`).
 //!
-//! `ix` arrays live in `ShineGlobalConfig40::l3_enc`; following the
-//! existing 3.1.1 port's pattern they are passed as raw pointers so
-//! the scalar loop state in the config can be borrowed at the same
-//! time. Every `*mut i32` here must point to a 576-element array
-//! owned by the config (or a caller scratch array of that size) and
-//! stay valid for the call.
+//! `ix` arrays live in `ShineGlobalConfig40::l3_enc` and are passed
+//! as `&mut [i32]` slices (576 elements), split from the config
+//! fields the loops also borrow.
 
 use crate::reservoir40::{shine_max_reservoir_bits, shine_resv_adjust, shine_resv_frame_end};
 use crate::tables40::*;
@@ -23,11 +20,6 @@ pub struct CountedStep {
     pub step: i32,
     pub bits: i32,
     pub tables: GrInfo,
-}
-
-/// View a caller-owned 576-element ix array. Safety: see module doc.
-fn ix_slice<'a>(ix: *mut i32) -> &'a mut [i32] {
-    unsafe { std::slice::from_raw_parts_mut(ix, GRANULE_SIZE) }
 }
 
 /// a * b / 2**32, rounded (C `mulr`).
@@ -50,68 +42,77 @@ fn copy_code_tables(to: &mut GrInfo, from: &GrInfo) {
 
 /// Bits of ix quantised at the step size of cod_info, at most limit
 /// or above it, from `counted` when it holds that step.
+#[allow(clippy::too_many_arguments)] // field refs replace the one config
 fn step_bits(
-    ix: *mut i32,
+    ix: &mut [i32],
     gr: usize,
     ch: usize,
-    config: &mut ShineGlobalConfig40,
+    side_info: &mut SideInfo,
+    l3loop: &L3loopState,
+    samplerate_index: i32,
+    kernels: i32,
     limit: i32,
     counted: &CountedStep,
 ) -> i32 {
-    if config.side_info.gr[gr][ch].quantizer_step_size == counted.step {
+    if side_info.gr[gr][ch].quantizer_step_size == counted.step {
         let tables = counted.tables;
-        copy_code_tables(&mut config.side_info.gr[gr][ch], &tables);
+        copy_code_tables(&mut side_info.gr[gr][ch], &tables);
         return counted.bits;
     }
-    let step = config.side_info.gr[gr][ch].quantizer_step_size;
+    let step = side_info.gr[gr][ch].quantizer_step_size;
     let mut end = 0i32;
-    if quantize(ix, step, config, &mut end) > 8192 {
+    if quantize(ix, step, l3loop, &mut end) > 8192 {
         return -1;
     }
-    shine_count_bits_up_to(
-        ix,
-        end,
-        gr,
-        ch,
-        &mut config.side_info,
-        config.mpeg.samplerate_index,
-        config.kernels,
-        limit,
-    )
+    shine_count_bits_up_to(ix, end, gr, ch, side_info, samplerate_index, kernels, limit)
 }
 
 /// The code selects the best quantizerStepSize for a particular set
 /// of scalefactors (C `shine_inner_loop`).
+#[allow(clippy::too_many_arguments)] // field refs replace the one config
 fn shine_inner_loop(
-    ix: *mut i32,
+    ix: &mut [i32],
     max_bits: i32,
     gr: usize,
     ch: usize,
-    config: &mut ShineGlobalConfig40,
+    side_info: &mut SideInfo,
+    l3loop: &L3loopState,
+    samplerate_index: i32,
+    kernels: i32,
     counted: &CountedStep,
 ) -> i32 {
     let mut bits;
     if max_bits < 0 {
-        config.side_info.gr[gr][ch].quantizer_step_size -= 1;
+        side_info.gr[gr][ch].quantizer_step_size -= 1;
     }
     loop {
         // Step sizes too small for the table range are skipped.
         loop {
-            config.side_info.gr[gr][ch].quantizer_step_size += 1;
-            let step = config.side_info.gr[gr][ch].quantizer_step_size;
+            side_info.gr[gr][ch].quantizer_step_size += 1;
+            let step = side_info.gr[gr][ch].quantizer_step_size;
             // The last step size keeps its count whatever it is.
             let limit = if step < MAX_STEPSIZE {
                 max_bits
             } else {
                 i32::MAX
             };
-            bits = step_bits(ix, gr, ch, config, limit, counted);
+            bits = step_bits(
+                ix,
+                gr,
+                ch,
+                side_info,
+                l3loop,
+                samplerate_index,
+                kernels,
+                limit,
+                counted,
+            );
             if bits >= 0 {
                 break;
             }
         }
         // All coefficients quantize to 0 well before MAX_STEPSIZE.
-        if bits <= max_bits || config.side_info.gr[gr][ch].quantizer_step_size >= MAX_STEPSIZE {
+        if bits <= max_bits || side_info.gr[gr][ch].quantizer_step_size >= MAX_STEPSIZE {
             break;
         }
     }
@@ -120,37 +121,60 @@ fn shine_inner_loop(
 
 /// The outer iteration loop: computes the best scalefac and global
 /// gain, calling the inner iteration loop (C `shine_outer_loop`).
+#[allow(clippy::too_many_arguments)] // field refs replace the one config
 pub fn shine_outer_loop(
     max_bits: i32,
-    ix: *mut i32,
+    ix: &mut [i32],
     gr: usize,
     ch: usize,
-    config: &mut ShineGlobalConfig40,
+    side_info: &mut SideInfo,
+    l3loop: &L3loopState,
+    samplerate_index: i32,
+    kernels: i32,
 ) -> i32 {
     let mut counted = CountedStep {
         step: i32::MIN,
         bits: 0,
         tables: GrInfo::default(),
     };
-    let step = bin_search_step_size(max_bits, ix, gr, ch, config, &mut counted);
-    config.side_info.gr[gr][ch].quantizer_step_size = step;
-    let part2 = part2_length(gr, ch, config);
-    config.side_info.gr[gr][ch].part2_length = part2 as u32;
+    let step = bin_search_step_size(
+        max_bits,
+        ix,
+        gr,
+        ch,
+        side_info,
+        l3loop,
+        samplerate_index,
+        kernels,
+        &mut counted,
+    );
+    side_info.gr[gr][ch].quantizer_step_size = step;
+    let part2 = part2_length(gr, ch, side_info);
+    side_info.gr[gr][ch].part2_length = part2 as u32;
     let huff_bits = max_bits - part2;
-    let bits = shine_inner_loop(ix, huff_bits, gr, ch, config, &counted);
+    let bits = shine_inner_loop(
+        ix,
+        huff_bits,
+        gr,
+        ch,
+        side_info,
+        l3loop,
+        samplerate_index,
+        kernels,
+        &counted,
+    );
     let total = part2 + bits;
-    config.side_info.gr[gr][ch].part2_3_length = total as u32;
+    side_info.gr[gr][ch].part2_3_length = total as u32;
     total
 }
 
 /// Fills xrabs with the magnitudes of xr. Returns the largest.
 /// `labs` saturation as in the 3.1.1 port: MDCT outputs are bounded
 /// well inside i32, so this never actually saturates.
-fn absolute_values(xr: *const i32, xrabs: &mut [i32; GRANULE_SIZE]) -> i32 {
+fn absolute_values(xr: &[i32], xrabs: &mut [i32; GRANULE_SIZE]) -> i32 {
     let mut max = 0i32;
     for (i, slot) in xrabs.iter_mut().enumerate() {
-        // Safety: xr points to a full granule (see module doc).
-        *slot = unsafe { *xr.add(i) }.saturating_abs();
+        *slot = xr[i].saturating_abs();
         if *slot > max {
             max = *slot;
         }
@@ -166,10 +190,8 @@ pub fn shine_iteration_loop(config: &mut ShineGlobalConfig40) {
     for gr in 0..granules {
         for ch in 0..channels {
             let (gr, ch) = (gr as usize, ch as usize);
-            let ix_ptr = config.l3_enc[ch][gr].as_mut_ptr();
-            config.l3loop.xr = config.mdct_freq[ch][gr].as_ptr();
-            let xr_ptr = config.l3loop.xr;
-            config.l3loop.xrmax = absolute_values(xr_ptr, &mut config.l3loop.xrabs);
+            config.l3loop.xrmax =
+                absolute_values(&config.mdct_freq[ch][gr], &mut config.l3loop.xrabs);
             let xrmax = config.l3loop.xrmax;
 
             config.side_info.gr[gr][ch].sfb_lmax = (SFB_LMAX - 1) as u32;
@@ -215,15 +237,43 @@ pub fn shine_iteration_loop(config: &mut ShineGlobalConfig40) {
 
             if config.psy.is_some() {
                 config.side_info.gr[gr][ch].quantizer_step_size = 0;
-                ix_slice(ix_ptr).fill(0);
+                config.l3_enc[ch][gr].fill(0);
                 if xrmax != 0 {
-                    let r = crate::psy::shine_psy_allocate(
-                        config, ix_ptr, gr as i32, ch as i32, max_bits,
-                    );
+                    let r = {
+                        let mut ctx = crate::psy::PsyCtx::split_fields(
+                            config.psy.as_deref_mut().expect("psy model present"),
+                            &mut config.side_info,
+                            &mut config.mpeg,
+                            config.wave.channels,
+                            &mut config.l3loop,
+                            &mut config.mdct_freq,
+                            &mut config.buffer,
+                            &mut config.scalefactor,
+                            config.resv_size,
+                            config.resv_max,
+                            config.mean_bits,
+                        );
+                        crate::psy::shine_psy_allocate(
+                            &mut ctx,
+                            &mut config.l3_enc[ch][gr],
+                            gr as i32,
+                            ch as i32,
+                            max_bits,
+                        )
+                    };
                     config.side_info.gr[gr][ch].part2_3_length = r as u32;
                 }
             } else if xrmax != 0 {
-                let r = shine_outer_loop(max_bits, ix_ptr, gr, ch, config);
+                let r = shine_outer_loop(
+                    max_bits,
+                    &mut config.l3_enc[ch][gr],
+                    gr,
+                    ch,
+                    &mut config.side_info,
+                    &config.l3loop,
+                    config.mpeg.samplerate_index,
+                    config.kernels,
+                );
                 config.side_info.gr[gr][ch].part2_3_length = r as u32;
             }
 
@@ -245,21 +295,21 @@ pub fn shine_iteration_loop(config: &mut ShineGlobalConfig40) {
 
 /// Bits needed for the scalefactors in the main data block (C
 /// `part2_length`).
-pub fn part2_length(gr: usize, ch: usize, config: &ShineGlobalConfig40) -> i32 {
-    let gi = &config.side_info.gr[gr][ch];
+pub fn part2_length(gr: usize, ch: usize, side_info: &SideInfo) -> i32 {
+    let gi = &side_info.gr[gr][ch];
     let slen1 = SHINE_SLEN1_TAB[gi.scalefac_compress as usize];
     let slen2 = SHINE_SLEN2_TAB[gi.scalefac_compress as usize];
     let mut bits = 0;
-    if gr == 0 || config.side_info.scfsi[ch][0] == 0 {
+    if gr == 0 || side_info.scfsi[ch][0] == 0 {
         bits += 6 * slen1;
     }
-    if gr == 0 || config.side_info.scfsi[ch][1] == 0 {
+    if gr == 0 || side_info.scfsi[ch][1] == 0 {
         bits += 5 * slen1;
     }
-    if gr == 0 || config.side_info.scfsi[ch][2] == 0 {
+    if gr == 0 || side_info.scfsi[ch][2] == 0 {
         bits += 5 * slen2;
     }
-    if gr == 0 || config.side_info.scfsi[ch][3] == 0 {
+    if gr == 0 || side_info.scfsi[ch][3] == 0 {
         bits += 5 * slen2;
     }
     bits
@@ -307,7 +357,7 @@ fn coarse_index(xrabs: i32, fraction: u64) -> i32 {
 
 /// Lines whose peak quantises to 0 all do (C `quantize_coarse`).
 fn quantize_coarse(
-    ix: *mut i32,
+    ix: &mut [i32],
     begin: i32,
     end: i32,
     stepsize: i32,
@@ -316,7 +366,7 @@ fn quantize_coarse(
 ) -> i32 {
     let fraction = SHINE_STEPTAB_FRACTION[stepsize as usize] as u64;
     let mut max = 0;
-    let slice = ix_slice(ix);
+    let slice = ix;
     if coarse_index(peak, fraction) == 0 {
         slice[begin as usize..end as usize].fill(0);
         return 0;
@@ -375,14 +425,14 @@ pub fn shine_quantize_initialise(config: &mut ShineGlobalConfig40) {
 /// threshold[QUANT_DIRECT_LEVELS]: each line is the number of
 /// thresholds it reaches. Returns the largest (C `quantize_direct`).
 fn quantize_direct(
-    ix: *mut i32,
+    ix: &mut [i32],
     begin: i32,
     end: i32,
     peak: u32,
     threshold: &[u32; QUANT_DIRECT_LEVELS + 1],
     xrabs: &[i32; GRANULE_SIZE],
 ) -> i32 {
-    let slice = ix_slice(ix);
+    let slice = ix;
     let mut max = 0i32;
     while (max as usize) < QUANT_DIRECT_LEVELS && peak >= threshold[max as usize] {
         max += 1;
@@ -414,7 +464,7 @@ fn scaled_index(xrabs: i32, scalei: i32) -> i32 {
 /// coefficient is xrmax. Returns the largest ix, above 8192 when
 /// the step is too small (C `quantize_range`).
 fn quantize_range(
-    ix: *mut i32,
+    ix: &mut [i32],
     begin: i32,
     end: i32,
     stepsize: i32,
@@ -435,7 +485,7 @@ fn quantize_range(
     }
     // Whether every line is below the table split of exact_index.
     let xq_max = (xrmax as i64 * scalei as i64 + (1i64 << 23)) >> 24;
-    let slice = ix_slice(ix);
+    let slice = ix;
     if ((xq_max + 128) >> 8) < QUANT_SPLIT_LINES as i64 {
         for i in begin..end {
             let x_q8 = (l3loop.xrabs[i as usize] as i64 * scalei as i64 + (1i64 << 23)) >> 24;
@@ -453,24 +503,20 @@ fn quantize_range(
 
 /// Also sets end past the last run that is not all zeros (C
 /// `quantize`).
-fn quantize(ix: *mut i32, stepsize: i32, config: &ShineGlobalConfig40, end: &mut i32) -> i32 {
+fn quantize(ix: &mut [i32], stepsize: i32, l3loop: &L3loopState, end: &mut i32) -> i32 {
     let mut max = 0;
     let mut threshold: Option<&[u32; QUANT_DIRECT_LEVELS + 1]> = None;
     let mut direct_below = 0u32;
     if stepsize <= 0 {
-        if mulr(
-            config.l3loop.xrmax,
-            SHINE_STEPTABI[(stepsize + 127) as usize],
-        ) > 165140
-        {
+        if mulr(l3loop.xrmax, SHINE_STEPTABI[(stepsize + 127) as usize]) > 165140 {
             return 16384;
         }
-        threshold = Some(&config.l3loop.quant_threshold[(stepsize + 127) as usize]);
+        threshold = Some(&l3loop.quant_threshold[(stepsize + 127) as usize]);
         direct_below = threshold.unwrap()[QUANT_DIRECT_LEVELS];
     }
     *end = 0;
     for run in 0..(GRANULE_SIZE / QUANT_RUN_LINES) as i32 {
-        let peak = config.l3loop.run_peak[run as usize] as u32;
+        let peak = l3loop.run_peak[run as usize] as u32;
         let run_max = if stepsize <= 0 && peak < direct_below {
             quantize_direct(
                 ix,
@@ -478,17 +524,17 @@ fn quantize(ix: *mut i32, stepsize: i32, config: &ShineGlobalConfig40, end: &mut
                 (run + 1) * QUANT_RUN_LINES as i32,
                 peak,
                 threshold.unwrap(),
-                &config.l3loop.xrabs,
+                &l3loop.xrabs,
             )
         } else {
-            let p = config.l3loop.run_peak[run as usize];
+            let p = l3loop.run_peak[run as usize];
             quantize_range(
                 ix,
                 run * QUANT_RUN_LINES as i32,
                 (run + 1) * QUANT_RUN_LINES as i32,
                 stepsize,
                 p,
-                &config.l3loop,
+                l3loop,
             )
         };
         if run_max > max {
@@ -559,8 +605,8 @@ const COUNT1_COST: [u32; 16] = [
 /// Returns the bits of the quadruples, choosing their table
 /// (C `count1_region`).
 #[inline(always)]
-fn count1_region(ix: *mut i32, end_in: i32, gi: &mut GrInfo) -> i32 {
-    let slice = ix_slice(ix);
+fn count1_region(ix: &mut [i32], end_in: i32, gi: &mut GrInfo) -> i32 {
+    let slice = ix;
     let mut i = nonzero_end(slice, end_in);
     let mut count1 = 0u32;
     let mut sums: u32 = 0;
@@ -692,7 +738,7 @@ pub fn subdivide(gr: usize, ch: usize, side_info: &mut SideInfo, samplerate_inde
 /// `bigv_tab_select`). Stops with the bits so far once they are
 /// above limit.
 pub fn bigv_tab_select(
-    ix: *mut i32,
+    ix: &mut [i32],
     gr: usize,
     ch: usize,
     side_info: &mut SideInfo,
@@ -775,13 +821,13 @@ fn choose_escape_table(ix: &[i32], begin: u32, end: u32, max: u32, bits: &mut i3
 /// The cheapest table that codes [begin, end), the lowest one on
 /// a tie (C `new_choose_table`).
 pub fn new_choose_table(
-    ix_ptr: *mut i32,
+    ix_ptr: &mut [i32],
     begin: u32,
     end: u32,
     bits: &mut i32,
     kernels: i32,
 ) -> i32 {
-    let ix = ix_slice(ix_ptr);
+    let ix = ix_ptr;
     let mut signs = 0i32;
     let max = crate::kernels::ix_max_nonzero_dispatch(
         kernels,
@@ -829,24 +875,29 @@ pub fn new_choose_table(
 
 /// Successive approximation for an initial quantizer step size
 /// (C `bin_search_StepSize`).
+#[allow(clippy::too_many_arguments)] // field refs replace the one config
 fn bin_search_step_size(
     desired_rate: i32,
-    ix: *mut i32,
+    ix: &mut [i32],
     gr: usize,
     ch: usize,
-    config: &mut ShineGlobalConfig40,
+    side_info: &mut SideInfo,
+    l3loop: &L3loopState,
+    samplerate_index: i32,
+    kernels: i32,
     counted: &mut CountedStep,
 ) -> i32 {
     let mut scratch = [0i32; GRANULE_SIZE];
-    let mut trial = scratch.as_mut_ptr();
-    let mut kept = ix;
+    let mut trial: &mut [i32] = &mut scratch;
+    let mut kept: &mut [i32] = &mut *ix;
+    let mut kept_in_scratch = false;
     let mut next = -120i32;
     let mut count = 120i32;
     counted.step = i32::MIN;
     loop {
         let half = count / 2;
         let mut end = 0i32;
-        let bit = if quantize(trial, next + half, config, &mut end) > 8192 {
+        let bit = if quantize(trial, next + half, l3loop, &mut end) > 8192 {
             100000
         } else {
             shine_count_bits_up_to(
@@ -854,21 +905,20 @@ fn bin_search_step_size(
                 end,
                 gr,
                 ch,
-                &mut config.side_info,
-                config.mpeg.samplerate_index,
-                config.kernels,
+                side_info,
+                samplerate_index,
+                kernels,
                 desired_rate,
             )
         };
         if bit < desired_rate {
-            let spare = kept;
             count = half;
             counted.step = next + half;
             counted.bits = bit;
-            let src = config.side_info.gr[gr][ch];
+            let src = side_info.gr[gr][ch];
             copy_code_tables(&mut counted.tables, &src);
-            kept = trial;
-            trial = spare;
+            std::mem::swap(&mut trial, &mut kept);
+            kept_in_scratch = !kept_in_scratch;
         } else {
             next += half;
             count -= half;
@@ -877,10 +927,10 @@ fn bin_search_step_size(
             break;
         }
     }
-    if counted.step != i32::MIN && kept != ix {
-        // Safety: kept is either ix (excluded) or the scratch array.
-        let kept_slice: &[i32] = unsafe { std::slice::from_raw_parts(kept, GRANULE_SIZE) };
-        ix_slice(ix).copy_from_slice(kept_slice);
+    if counted.step != i32::MIN && kept_in_scratch {
+        let mut tmp = [0i32; GRANULE_SIZE];
+        tmp.copy_from_slice(kept);
+        ix.copy_from_slice(&tmp);
     }
     next
 }
@@ -898,7 +948,7 @@ pub fn shine_band_peak(begin: i32, end: i32, xrabs: &[i32; GRANULE_SIZE]) -> i32
 }
 
 pub fn shine_quantize_band(
-    ix: *mut i32,
+    ix: &mut [i32],
     begin: i32,
     end: i32,
     stepsize: i32,
@@ -912,7 +962,7 @@ pub fn shine_quantize_band(
 /// `shine_count_bits_up_to`).
 #[allow(clippy::too_many_arguments)] // field refs replace the one config
 pub fn shine_count_bits_up_to(
-    ix: *mut i32,
+    ix: &mut [i32],
     end: i32,
     gr: usize,
     ch: usize,
@@ -930,7 +980,7 @@ pub fn shine_count_bits_up_to(
 }
 
 pub fn shine_count_bits(
-    ix: *mut i32,
+    ix: &mut [i32],
     gr: usize,
     ch: usize,
     config: &mut ShineGlobalConfig40,
@@ -995,7 +1045,12 @@ fn add_class_bits(ix: &[i32], begin: i32, end: i32, class: i32, sum: &mut ShineR
     // last element with ix[end], exactly as the index loop did.
     let pairs = &ix[begin as usize..end as usize];
     let tail = (pairs.len() % 2 == 1).then(|| (pairs[pairs.len() - 1], ix[end as usize]));
-    let pair_list = pairs.chunks_exact(2).map(|p| (p[0], p[1])).chain(tail);
+    let pair_list = pairs
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|p| (p[0], p[1]))
+        .chain(tail);
     if class == ESCAPE_CLASS {
         for (x0, y0) in pair_list {
             let (mut x, mut y) = (x0 as u32, y0 as u32);
@@ -1237,7 +1292,7 @@ fn cheapest_split(
 /// Huffman bits with the region split of a long granule that takes
 /// the fewest bits (C `shine_count_bits_split`).
 pub fn shine_count_bits_split(
-    ix_ptr: *mut i32,
+    ix_ptr: &mut [i32],
     gr: usize,
     ch: usize,
     side_info: &mut SideInfo,
@@ -1245,7 +1300,6 @@ pub fn shine_count_bits_split(
     kernels: i32,
     sums: &mut [[ShineRegionBits; 23]; 17],
 ) -> i32 {
-    let ix = ix_slice(ix_ptr);
     let rate = samplerate_index as usize;
     let sfb = &SHINE_SCALE_FACT_BAND_INDEX[rate];
     let bits = count1_region(ix_ptr, GRANULE_SIZE as i32, &mut side_info.gr[gr][ch]);
@@ -1263,16 +1317,16 @@ pub fn shine_count_bits_split(
     let mut band_max = [0i32; 22];
     for band in 0..bands {
         band_max[band as usize] = ix_max(
-            ix,
+            ix_ptr,
             edge[band as usize] as usize,
             edge[(band + 1) as usize] as usize,
         );
     }
     let mut signs = 0i32;
     for i in 0..bigvalues {
-        signs += (ix[i as usize] != 0) as i32;
+        signs += (ix_ptr[i as usize] != 0) as i32;
     }
-    sum_class_bits(ix, &edge, bands, &band_max, &classes, sums);
+    sum_class_bits(ix_ptr, &edge, bands, &band_max, &classes, sums);
     let (mut count0, mut count1) = (0u32, 0u32);
     let split = cheapest_split(sums, &classes, &band_max, bands, &mut count0, &mut count1);
     let gi = &mut side_info.gr[gr][ch];
