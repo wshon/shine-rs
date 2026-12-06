@@ -138,7 +138,7 @@ impl Mp3EncoderConfig {
 
         // 检查内核集名称
         if let Some(name) = &self.kernels {
-            if !matches!(name.as_str(), "plain" | "avx2") {
+            if !matches!(name.as_str(), "plain" | "avx2" | "fearless") {
                 return Err(ConfigError::InvalidKernelSet(name.clone()));
             }
         }
