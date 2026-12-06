@@ -10,16 +10,16 @@
 use sha2::{Digest, Sha256};
 use shine_rs::{shine_initialise_at, shine_set_config_mpeg_defaults, ShineConfig};
 
-fn sine_pcm(rate: i32, frames: usize) -> Vec<i16> {
-    let mut v = Vec::with_capacity(frames * 2);
-    for i in 0..frames {
-        let t = i as f32 / rate as f32;
-        let l = (t * 440.0 * std::f32::consts::TAU).sin() * 10000.0;
-        let r = (t * 330.0 * std::f32::consts::TAU).sin() * 8000.0;
-        v.push(l as i16);
-        v.push(r as i16);
-    }
-    v
+fn test_pcm(frames: usize) -> Vec<i16> {
+    // Integer-only pseudo-audio: identical on every platform.
+    // (Float sin() differs in the last ulp between libms,
+    // which would change the samples and break the pins.)
+    let mut state: u32 = 0x1234_5678;
+    let mut next = move || {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        ((state >> 16) & 0x7fff) as i16 - 16384
+    };
+    (0..frames * 2).map(|_| next()).collect()
 }
 
 fn encode_resampled(input_rate: i32, output_rate: i32, pcm: &[i16]) -> Vec<u8> {
@@ -54,33 +54,33 @@ fn sha256_hex(data: &[u8]) -> String {
 
 #[test]
 fn resample_48k_to_44100_matches_reference() {
-    let pcm = sine_pcm(48000, 24000);
+    let pcm = test_pcm(24000);
     let a = encode_resampled(48000, 44100, &pcm);
     let b = encode_resampled(48000, 44100, &pcm);
     assert_eq!(a, b, "resampled output must be deterministic");
     assert!(a.len() > 1000, "unexpectedly small output: {}", a.len());
     assert_eq!(
         sha256_hex(&a),
-        "846484046aa52f367535f619f115404b44375363e7a726106776e1ff606acf0b",
+        "e92068fb9567928e643aa4e64eb06b9136f2cb08271173d95763d4a2a2620e11",
         "48000->44100 output drifted from the C-verified reference"
     );
 }
 
 #[test]
 fn resample_48k_to_32000_matches_reference() {
-    let pcm = sine_pcm(48000, 24000);
+    let pcm = test_pcm(24000);
     let a = encode_resampled(48000, 32000, &pcm);
     assert!(a.len() > 1000, "unexpectedly small output: {}", a.len());
     assert_eq!(
         sha256_hex(&a),
-        "3316e0bba5bb47e8ccd063565fd983323f53329ae710f8a5ebceae06cca51801",
+        "9b8f8966cb58fe61d13eafd3b221de0d59662a99b705d57ac3bb7a16eeda6bc0",
         "48000->32000 output drifted from the C-verified reference"
     );
 }
 
 #[test]
 fn resample_identity_rate() {
-    let pcm = sine_pcm(44100, 11025);
+    let pcm = test_pcm(11025);
     let a = encode_resampled(44100, 44100, &pcm);
     assert!(a.len() > 1000, "unexpectedly small output: {}", a.len());
 }
@@ -111,7 +111,7 @@ fn resample_rejects_upsampling_and_bad_rates() {
 fn resample_tiny_input_flushes() {
     // Far less than one output frame: flush must still emit
     // the padded tail instead of losing the input.
-    let pcm = sine_pcm(48000, 100);
+    let pcm = test_pcm(100);
     let out = encode_resampled(48000, 44100, &pcm);
     assert!(!out.is_empty(), "tiny input must flush to some output");
 }
