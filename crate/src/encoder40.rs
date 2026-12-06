@@ -460,25 +460,22 @@ impl ShineEncoder40 {
     }
 
     /// Encode per-channel sample buffers (C `shine_encode_buffer`).
-    /// Each pointer must hold `input_samples` readable samples.
+    /// Each slice must hold at least `input_samples` samples (the
+    /// call panics otherwise).
     /// Returns the completed frames and their byte count (-1 once
     /// the encoder has failed). The slice is valid until the next
     /// call on this encoder.
-    pub fn shine_encode_buffer<'a>(&'a mut self, data: &[*const i16]) -> (&'a [u8], i32) {
+    pub fn shine_encode_buffer<'a>(&'a mut self, data: &[&[i16]]) -> (&'a [u8], i32) {
         let config = &mut self.config;
-        // SAFETY: data holds input_samples samples per channel (the
-        // C shine_encode_buffer contract).
         let n = config.input_samples.max(0) as usize;
-        let mut bufs: [&[i16]; MAX_CHANNELS] = unsafe {
-            [
-                std::slice::from_raw_parts(data[0], n),
-                if config.wave.channels == 2 {
-                    std::slice::from_raw_parts(data[1], n)
-                } else {
-                    &[]
-                },
-            ]
-        };
+        let mut bufs: [&[i16]; MAX_CHANNELS] = [
+            &data[0][..n],
+            if config.wave.channels == 2 {
+                &data[1][..n]
+            } else {
+                &[]
+            },
+        ];
         if config.resampler.is_some() {
             encode_resampled(
                 config,
