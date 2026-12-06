@@ -555,3 +555,29 @@ pub fn line_energies_dispatch(
     }
     line_energies(magnitude, shift, shift_t, rescale, energy, energy_t)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn select_honours_requested_names() {
+        assert_eq!(shine_kernels_select(Some("plain")), Some(KERNELS_PLAIN));
+        assert_eq!(shine_kernels_select(Some("bogus")), None);
+        assert_eq!(
+            shine_kernels_select(Some("avx2")),
+            kernels_avx2_supported().then_some(KERNELS_AVX2)
+        );
+        assert_eq!(
+            shine_kernels_select(Some("fearless")),
+            kernels_avx2_supported().then_some(KERNELS_FEARLESS)
+        );
+    }
+
+    #[test]
+    fn select_empty_name_falls_back() {
+        // An empty forced name behaves like no request at all
+        // (environment variable, else the processor default).
+        assert_eq!(shine_kernels_select(Some("")), shine_kernels_select(None));
+    }
+}

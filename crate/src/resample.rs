@@ -271,3 +271,21 @@ pub fn shine_resample(
     resampler.phase = phase;
     written
 }
+
+#[cfg(test)]
+mod tests {
+    use super::shine_resample_rate;
+
+    #[test]
+    fn resample_rate_picks_lowest_fitting_rate() {
+        // No cutoff: identity.
+        assert_eq!(shine_resample_rate(48000, 128, 0), 48000);
+        // 12 kHz cutoff at 128 kbps: 32 kHz is the lowest table
+        // rate whose Nyquist covers it within 4/5 of the input.
+        assert_eq!(shine_resample_rate(48000, 128, 12000), 32000);
+        // 10 kHz from 44.1 kHz: 22050 fits.
+        assert_eq!(shine_resample_rate(44100, 128, 10000), 22050);
+        // 20 kHz cannot fit within 4/5 of 44.1 kHz: identity.
+        assert_eq!(shine_resample_rate(44100, 128, 20000), 44100);
+    }
+}
