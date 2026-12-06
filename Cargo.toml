@@ -8,6 +8,7 @@ resolver = "2"
 name = "shine-rs-cli"
 version = "0.2.0"
 edition = "2021"
+rust-version = "1.89"
 authors = ["Shon Wang <code@wshon.com>"]
 description = "Command-line tools for the shine-rs MP3 encoder library"
 license = "LGPL-2.0"
