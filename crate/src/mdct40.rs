@@ -4,7 +4,7 @@ use crate::kernels::mdct_dispatch;
 use crate::psy::shine_psy_lowpass_lines;
 use crate::subband40::shine_window_filter_subband;
 use crate::tables40::{SHINE_MDCT_ALIAS_CA, SHINE_MDCT_ALIAS_CS, SHINE_MDCT_WINDOW};
-use crate::types40::{ShineGlobalConfig40, BLOCK_SHORT};
+use crate::types40::{ShineGlobalConfig40, BLOCK_SHORT, MAX_CHANNELS};
 
 /// The analysis filter inverts the odd samples of the odd subbands.
 fn restore_inverted_samples(s: &mut [[i32; 32]; 18]) {
@@ -49,7 +49,11 @@ fn reorder_short(short: &[[i32; 192]; 3], sfb: &[i32; 14], out: &mut [i32; 576])
 /// `shine_mdct_sub`). A short granule also gets a long MDCT for the
 /// model (into `psy.analysis_long`); every granule gets short
 /// analysis spectra when the model is present.
-pub fn shine_mdct_sub(config: &mut ShineGlobalConfig40, stride: i32) {
+pub fn shine_mdct_sub(
+    config: &mut ShineGlobalConfig40,
+    stride: i32,
+    bufs: &mut [&[i16]; MAX_CHANNELS],
+) {
     let channels = config.wave.channels;
     let granules = config.mpeg.granules_per_frame;
     let kernels = config.kernels;
@@ -60,7 +64,7 @@ pub fn shine_mdct_sub(config: &mut ShineGlobalConfig40, stride: i32) {
             let block_type = config.side_info.gr[gr][ch].block_type;
             shine_window_filter_subband(
                 &mut config.subband.x[ch],
-                &mut config.buffer[ch],
+                &mut bufs[ch],
                 stride,
                 &mut config.l3_sb_sample[ch][gr + 1],
                 kernels,

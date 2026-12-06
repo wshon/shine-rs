@@ -11,7 +11,7 @@ use crate::mdct40::shine_mdct_sub;
 use crate::psy::{shine_psy_block_types, shine_psy_frame, shine_psy_initialise, PSY_LOOKAHEAD};
 use crate::resample::{shine_resample, shine_resample_bound, shine_resampler_open, RESAMPLE_ZEROS};
 use crate::tables40::{SHINE_BITRATES, SHINE_SAMPLERATES};
-use crate::types40::{PrivWave, ShineGlobalConfig40, GRANULE_SIZE, LAYER_III};
+use crate::types40::{PrivWave, ShineGlobalConfig40, GRANULE_SIZE, LAYER_III, MAX_CHANNELS};
 
 /// MPEG version enum values (C `enum shine_mpeg_version`).
 pub const SHINE_MPEG_I: i32 = 3;
@@ -179,10 +179,7 @@ fn resampling_initialise(config: &mut ShineGlobalConfig40, input_rate: i32) -> i
     };
     config.resampled_capacity = frame_samples(config) + bound;
     for ch in 0..config.wave.channels as usize {
-        // Safety: fresh allocation owned by this config; reclaimed
-        // in resampling_close with the same capacity.
-        let v: Vec<i16> = vec![0; config.resampled_capacity.max(0) as usize];
-        config.resampled[ch] = Box::leak(v.into_boxed_slice()).as_mut_ptr();
+        config.resampled[ch] = vec![0; config.resampled_capacity.max(0) as usize];
     }
     0
 }
@@ -190,19 +187,8 @@ fn resampling_initialise(config: &mut ShineGlobalConfig40, input_rate: i32) -> i
 fn resampling_close(config: &mut ShineGlobalConfig40) {
     if config.resampler.is_some() {
         for ch in 0..config.wave.channels as usize {
-            if !config.resampled[ch].is_null() {
-                // Safety: allocated in resampling_initialise with
-                // exactly resampled_capacity elements.
-                let v = unsafe {
-                    Vec::from_raw_parts(
-                        config.resampled[ch],
-                        config.resampled_capacity.max(0) as usize,
-                        config.resampled_capacity.max(0) as usize,
-                    )
-                };
-                drop(v);
-                config.resampled[ch] = std::ptr::null_mut();
-            }
+            config.resampled[ch].clear();
+            config.resampled[ch].shrink_to_fit();
         }
     }
     config.resampler = None;
@@ -329,7 +315,11 @@ fn take_data(config: &mut ShineGlobalConfig40) -> (&[u8], i32) {
     take_frames(config, false)
 }
 
-fn encode_frame(config: &mut ShineGlobalConfig40, stride_in: i32) {
+fn encode_frame(
+    config: &mut ShineGlobalConfig40,
+    stride_in: i32,
+    bufs: &mut [&[i16]; MAX_CHANNELS],
+) {
     let mut stride = stride_in;
     if config.mpeg.frac_slots_per_frame != 0 {
         config.mpeg.padding = (config.mpeg.slot_lag
@@ -359,10 +349,19 @@ fn encode_frame(config: &mut ShineGlobalConfig40, stride_in: i32) {
     }
 
     if config.psy.is_some() {
-        stride = shine_psy_block_types(config, stride);
+        stride = shine_psy_block_types(config, stride, bufs);
+        // The subband reads the deinterleaved history the psy model
+        // just filled; copy it out so `config` stays borrowable.
+        let input = {
+            let psy = config.psy.as_deref_mut().expect("psy model present");
+            psy.input
+        };
+        let off = crate::psy::PSY_INPUT_HISTORY - PSY_LOOKAHEAD;
+        let mut psy_bufs: [&[i16]; MAX_CHANNELS] = [&input[0][off..], &input[1][off..]];
+        shine_mdct_sub(config, stride, &mut psy_bufs);
+    } else {
+        shine_mdct_sub(config, stride, bufs);
     }
-
-    shine_mdct_sub(config, stride);
 
     if config.psy.is_some() {
         shine_psy_frame(config);
@@ -393,51 +392,50 @@ fn encode_frame(config: &mut ShineGlobalConfig40, stride_in: i32) {
 /// Converts `count` samples per channel and encodes the frames
 /// they complete (C `encode_resampled`).
 ///
-/// # Safety (internal)
-/// `data` holds `count` stride-spaced samples per channel; the
-/// resampled buffers are owned by the config.
-fn encode_resampled(
-    config: &mut ShineGlobalConfig40,
-    data: &[*const i16],
-    stride: i32,
-    count: i32,
-) {
+/// `data[ch]` holds `count` stride-spaced samples per channel.
+fn encode_resampled(config: &mut ShineGlobalConfig40, data: &[&[i16]], stride: i32, count: i32) {
     let samples = frame_samples(config);
-    let mut input_ptrs = [std::ptr::null::<i16>(); 2];
-    let mut output_ptrs = [std::ptr::null_mut::<i16>(); 2];
-    for ch in 0..config.wave.channels as usize {
-        input_ptrs[ch] = data[ch];
-        // Safety: resampled[ch] + resampled_count is within the
-        // allocation sized by resampling_initialise.
-        output_ptrs[ch] = unsafe { config.resampled[ch].add(config.resampled_count as usize) };
+    let channels = config.wave.channels as usize;
+    let mut resampled = std::mem::take(&mut config.resampled);
+    {
+        let bound = shine_resample_bound(config.resampler.as_deref().unwrap(), count);
+        let need = (config.resampled_count + bound).max(0) as usize;
+        for buf in &mut resampled[..channels] {
+            if buf.len() < need {
+                buf.resize(need, 0);
+            }
+        }
     }
     let produced = {
         let r = config.resampler.as_deref_mut().unwrap();
-        shine_resample(r, &input_ptrs, stride, count, &mut output_ptrs)
+        let mut outputs: [&mut [i16]; MAX_CHANNELS] = [&mut [], &mut []];
+        let mut it = resampled.iter_mut();
+        outputs[0] = &mut it.next().unwrap()[config.resampled_count as usize..];
+        if channels == 2 {
+            outputs[1] = &mut it.next().unwrap()[config.resampled_count as usize..];
+        }
+        shine_resample(r, data, stride, count, &mut outputs[..channels])
     };
     config.resampled_count += produced;
     let mut start = 0i32;
     while config.resampled_count - start >= samples {
-        for ch in 0..config.wave.channels as usize {
-            // Safety: start offsets into the owned resampled buffer.
-            config.buffer[ch] = unsafe { config.resampled[ch].add(start as usize) };
+        let mut bufs: [&[i16]; MAX_CHANNELS] = [&[], &[]];
+        for ch in 0..channels {
+            bufs[ch] = &resampled[ch][start as usize..];
         }
-        encode_frame(config, 1);
+        encode_frame(config, 1, &mut bufs);
         start += samples;
     }
     config.resampled_count -= start;
-    for ch in 0..config.wave.channels as usize {
-        if start > 0 {
-            // Safety: overlapping move within the owned buffer.
-            unsafe {
-                std::ptr::copy(
-                    config.resampled[ch].add(start as usize),
-                    config.resampled[ch],
-                    config.resampled_count.max(0) as usize,
-                );
-            }
+    if start > 0 {
+        for buf in &mut resampled[..channels] {
+            buf.copy_within(
+                start as usize..start as usize + config.resampled_count.max(0) as usize,
+                0,
+            );
         }
     }
+    config.resampled = resampled;
 }
 
 impl ShineEncoder40 {
@@ -462,20 +460,35 @@ impl ShineEncoder40 {
     }
 
     /// Encode per-channel sample buffers (C `shine_encode_buffer`).
+    /// Each pointer must hold `input_samples` readable samples.
     /// Returns the completed frames and their byte count (-1 once
     /// the encoder has failed). The slice is valid until the next
     /// call on this encoder.
     pub fn shine_encode_buffer<'a>(&'a mut self, data: &[*const i16]) -> (&'a [u8], i32) {
         let config = &mut self.config;
+        // SAFETY: data holds input_samples samples per channel (the
+        // C shine_encode_buffer contract).
+        let n = config.input_samples.max(0) as usize;
+        let mut bufs: [&[i16]; MAX_CHANNELS] = unsafe {
+            [
+                std::slice::from_raw_parts(data[0], n),
+                if config.wave.channels == 2 {
+                    std::slice::from_raw_parts(data[1], n)
+                } else {
+                    &[]
+                },
+            ]
+        };
         if config.resampler.is_some() {
-            encode_resampled(config, data, 1, config.input_samples);
+            encode_resampled(
+                config,
+                &bufs[..config.wave.channels as usize],
+                1,
+                config.input_samples,
+            );
             return take_data(config);
         }
-        config.buffer[0] = data[0];
-        if config.wave.channels == 2 {
-            config.buffer[1] = data[1];
-        }
-        encode_frame(config, 1);
+        encode_frame(config, 1, &mut bufs);
         take_data(config)
     }
 
@@ -483,18 +496,21 @@ impl ShineEncoder40 {
     /// `shine_encode_buffer_interleaved`).
     pub fn shine_encode_buffer_interleaved<'a>(&'a mut self, data: &[i16]) -> (&'a [u8], i32) {
         let config = &mut self.config;
+        let mut bufs: [&[i16]; MAX_CHANNELS] = [data, &[]];
+        if config.wave.channels == 2 {
+            bufs[1] = &data[1..];
+        }
         if config.resampler.is_some() {
-            let ptrs = [data.as_ptr(), unsafe { data.as_ptr().add(1) }];
-            encode_resampled(config, &ptrs, config.wave.channels, config.input_samples);
+            encode_resampled(
+                config,
+                &bufs[..config.wave.channels as usize],
+                config.wave.channels,
+                config.input_samples,
+            );
             return take_data(config);
         }
-        config.buffer[0] = data.as_ptr();
-        if config.wave.channels == 2 {
-            // Safety: caller guarantees interleaved stereo input.
-            config.buffer[1] = unsafe { data.as_ptr().add(1) };
-        }
         let stride = config.wave.channels;
-        encode_frame(config, stride);
+        encode_frame(config, stride, &mut bufs);
         take_data(config)
     }
 
@@ -513,13 +529,12 @@ impl ShineEncoder40 {
         }
         let frames = (encoder_delay(config) + MP3_DECODER_DELAY + spp - 1) / spp;
         for _ in 0..frames {
-            config.buffer[0] = SILENCE.as_ptr();
+            let mut bufs: [&[i16]; MAX_CHANNELS] = [&SILENCE[..], &[]];
             if config.wave.channels == 2 {
-                // Safety: SILENCE has room for the interleaved stride.
-                config.buffer[1] = unsafe { SILENCE.as_ptr().add(1) };
+                bufs[1] = &SILENCE[1..];
             }
             let stride = config.wave.channels;
-            encode_frame(config, stride);
+            encode_frame(config, stride, &mut bufs);
         }
         take_frames(config, true)
     }
@@ -557,43 +572,55 @@ pub fn encoder_delay(config: &ShineGlobalConfig40) -> i32 {
 fn flush_resampled(config: &mut ShineGlobalConfig40, pending_in: i32) {
     static SILENCE: [i16; 2 * GRANULE_SIZE] = [0; 2 * GRANULE_SIZE];
     let samples = frame_samples(config);
+    let channels = config.wave.channels as usize;
     let pending = pending_in + config.resampled_count;
     let mut frames = (pending + samples - 1) / samples;
+    let mut resampled = std::mem::take(&mut config.resampled);
     while frames > 0 {
-        let before = config.resampled_count;
-        let input_ptrs = [SILENCE.as_ptr(), SILENCE.as_ptr()];
-        let mut output_ptrs = [std::ptr::null_mut::<i16>(); 2];
-        for (out_ptr, &src) in output_ptrs[..config.wave.channels as usize]
-            .iter_mut()
-            .zip(config.resampled[..config.wave.channels as usize].iter())
-        {
-            // Safety: within the owned resampled allocation.
-            *out_ptr = unsafe { src.add(before as usize) };
+        let before = config.resampled_count as usize;
+        let bound =
+            shine_resample_bound(config.resampler.as_deref().unwrap(), config.input_samples);
+        let need = (config.resampled_count + bound).max(0) as usize;
+        for buf in &mut resampled[..channels] {
+            if buf.len() < need {
+                buf.resize(need, 0);
+            }
         }
+        let inputs: [&[i16]; MAX_CHANNELS] = [&SILENCE[..], &SILENCE[..]];
         let produced = {
             let r = config.resampler.as_deref_mut().unwrap();
-            shine_resample(r, &input_ptrs, 1, config.input_samples, &mut output_ptrs)
+            let mut outputs: [&mut [i16]; MAX_CHANNELS] = [&mut [], &mut []];
+            let mut it = resampled.iter_mut();
+            outputs[0] = &mut it.next().unwrap()[before..];
+            if channels == 2 {
+                outputs[1] = &mut it.next().unwrap()[before..];
+            }
+            shine_resample(
+                r,
+                &inputs[..channels],
+                1,
+                config.input_samples,
+                &mut outputs[..channels],
+            )
         };
         config.resampled_count += produced;
         while frames > 0 && config.resampled_count >= samples {
-            for ch in 0..config.wave.channels as usize {
-                config.buffer[ch] = config.resampled[ch];
+            let mut bufs: [&[i16]; MAX_CHANNELS] = [&[], &[]];
+            for ch in 0..channels {
+                bufs[ch] = &resampled[ch][..];
             }
-            encode_frame(config, 1);
+            encode_frame(config, 1, &mut bufs);
             config.resampled_count -= samples;
-            for ch in 0..config.wave.channels as usize {
-                if samples > 0 {
-                    // Safety: overlapping move within the owned buffer.
-                    unsafe {
-                        std::ptr::copy(
-                            config.resampled[ch].add(samples as usize),
-                            config.resampled[ch],
-                            config.resampled_count.max(0) as usize,
-                        );
-                    }
+            if samples > 0 {
+                for buf in &mut resampled[..channels] {
+                    buf.copy_within(
+                        samples as usize..samples as usize + config.resampled_count.max(0) as usize,
+                        0,
+                    );
                 }
             }
             frames -= 1;
         }
     }
+    config.resampled = resampled;
 }

@@ -178,7 +178,6 @@ pub struct ShineGlobalConfig40 {
     pub scalefactor: Scalefac,
     /// PCM being coded, advanced by the filterbank; `stride`
     /// samples apart per channel (see `shine_encode_buffer*`).
-    pub buffer: [*const i16; MAX_CHANNELS],
     pub l3_enc: [[[i32; GRANULE_SIZE]; MAX_GRANULES]; MAX_CHANNELS],
     pub l3_sb_sample: [[[[i32; SBLIMIT]; 18]; MAX_GRANULES + 1]; MAX_CHANNELS],
     pub mdct_freq: [[[i32; GRANULE_SIZE]; MAX_GRANULES]; MAX_CHANNELS],
@@ -192,7 +191,7 @@ pub struct ShineGlobalConfig40 {
     pub psy: Option<Box<PsyModel>>,
     pub resampler: Option<Box<Resampler>>,
     pub input_samples: i32,
-    pub resampled: [*mut i16; MAX_CHANNELS],
+    pub resampled: [Vec<i16>; MAX_CHANNELS],
     pub resampled_count: i32,
     pub resampled_capacity: i32,
     pub input_rate: i32,
@@ -216,7 +215,6 @@ impl Default for ShineGlobalConfig40 {
             sideinfo_len: 0,
             mean_bits: 0,
             scalefactor: Default::default(),
-            buffer: Default::default(),
             l3_enc: [[[0; GRANULE_SIZE]; MAX_GRANULES]; MAX_CHANNELS],
             l3_sb_sample: Default::default(),
             mdct_freq: [[[0; GRANULE_SIZE]; MAX_GRANULES]; MAX_CHANNELS],

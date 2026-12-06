@@ -390,7 +390,6 @@ pub struct PsyCtx<'a> {
     wave_channels: i32,
     l3loop: &'a mut L3loopState,
     mdct_freq: &'a mut [[[i32; GRANULE_SIZE]; MAX_GRANULES]; MAX_CHANNELS],
-    buffer: &'a mut [*const i16; MAX_CHANNELS],
     scalefactor: &'a mut Scalefac,
     resv_size: i32,
     resv_max: i32,
@@ -408,7 +407,6 @@ impl<'a> PsyCtx<'a> {
             config.wave.channels,
             &mut config.l3loop,
             &mut config.mdct_freq,
-            &mut config.buffer,
             &mut config.scalefactor,
             config.resv_size,
             config.resv_max,
@@ -426,7 +424,6 @@ impl<'a> PsyCtx<'a> {
         wave_channels: i32,
         l3loop: &'a mut L3loopState,
         mdct_freq: &'a mut [[[i32; GRANULE_SIZE]; MAX_GRANULES]; MAX_CHANNELS],
-        buffer: &'a mut [*const i16; MAX_CHANNELS],
         scalefactor: &'a mut Scalefac,
         resv_size: i32,
         resv_max: i32,
@@ -439,7 +436,6 @@ impl<'a> PsyCtx<'a> {
             wave_channels,
             l3loop,
             mdct_freq,
-            buffer,
             scalefactor,
             resv_size,
             resv_max,
@@ -1854,40 +1850,36 @@ pub fn shine_psy_lowpass_lines(
     }
 }
 
-/// Takes the frame's input, sets block types from attack
-/// detection, and points `config.buffer` at the samples to code,
-/// PSY_LOOKAHEAD behind (C `shine_psy_block_types`). Returns 1.
-pub fn shine_psy_block_types(config: &mut ShineGlobalConfig40, stride: i32) -> i32 {
+/// Copies the frame's input into the model history and sets block
+/// types from attack detection (C `shine_psy_block_types`).
+/// Returns 1 (the caller then reads the history at stride 1).
+pub fn shine_psy_block_types(
+    config: &mut ShineGlobalConfig40,
+    stride_in: i32,
+    bufs: &mut [&[i16]; MAX_CHANNELS],
+) -> i32 {
     let Some(mut ctx) = PsyCtx::split(config) else {
-        return stride;
+        return stride_in;
     };
-    block_types_in(&mut ctx, stride)
+    block_types_in(&mut ctx, stride_in, bufs)
 }
 
-fn block_types_in(ctx: &mut PsyCtx<'_>, stride: i32) -> i32 {
+fn block_types_in(ctx: &mut PsyCtx<'_>, stride: i32, bufs: &mut [&[i16]; MAX_CHANNELS]) -> i32 {
     let granules = ctx.mpeg.granules_per_frame as usize;
     let channels = ctx.wave_channels as usize;
     let samples = (granules * GRANULE_SIZE) as i32;
     let first = if ctx.model.granule_index == 0 { 0 } else { 1 };
     for ch in 0..channels {
         ctx.model.input[ch].copy_within(samples as usize..samples as usize + PSY_INPUT_HISTORY, 0);
-        let buf = ctx.buffer[ch];
-        // Safety: buf holds a full pass of stride-spaced samples
-        // (the layer3 encode contract), spans samples * stride i16.
-        let src = unsafe { std::slice::from_raw_parts(buf, samples as usize * stride as usize) };
+        let src = bufs[ch];
         let dst = &mut ctx.model.input[ch][PSY_INPUT_HISTORY..PSY_INPUT_HISTORY + samples as usize];
         if stride == 1 {
-            dst.copy_from_slice(src);
+            dst.copy_from_slice(&src[..samples as usize]);
         } else {
-            for (d, s) in dst.iter_mut().zip(src.chunks_exact(stride as usize)) {
-                *d = s[0];
+            for (d, s) in dst.iter_mut().zip(src.iter().step_by(stride as usize)) {
+                *d = *s;
             }
         }
-        ctx.buffer[ch] = unsafe {
-            ctx.model.input[ch]
-                .as_ptr()
-                .add(PSY_INPUT_HISTORY - PSY_LOOKAHEAD)
-        };
     }
     ctx.model.is_short[0] = ctx.model.is_short[granules];
     ctx.model.attacks[0] = ctx.model.attacks[granules];

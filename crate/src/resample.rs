@@ -224,16 +224,15 @@ fn filter(samples: &[i16], coefficients: &[i16], half: usize, padded: usize) -> 
 }
 
 /// Convert `count` samples per channel (C `shine_resample`).
-///
-/// # Safety (internal)
-/// `input[ch]` holds `count` stride-spaced samples and
-/// `output[ch]` has room for `shine_resample_bound` samples.
+/// `input[ch]` must hold `count` stride-spaced samples and
+/// `output[ch]` room for `shine_resample_bound` samples (checked
+/// indexing panics otherwise).
 pub fn shine_resample(
     resampler: &mut Resampler,
-    input: &[*const i16],
+    input: &[&[i16]],
     stride: i32,
     count: i32,
-    output: &mut [*mut i16],
+    output: &mut [&mut [i16]],
 ) -> i32 {
     let taps = resampler.taps;
     let padded = padded_half(taps) as usize;
@@ -245,9 +244,7 @@ pub fn shine_resample(
 
     for ch in 0..resampler.channels as usize {
         for i in 0..count {
-            // Safety: caller contract above.
-            resampler.history[ch][(resampler.fill + i) as usize] =
-                unsafe { *input[ch].add((i * stride) as usize) };
+            resampler.history[ch][(resampler.fill + i) as usize] = input[ch][(i * stride) as usize];
         }
         position = 0;
         phase = resampler.phase;
@@ -259,11 +256,7 @@ pub fn shine_resample(
                 half,
                 padded,
             );
-            // Safety: caller contract above (bounded by the caller's
-            // resampled buffer sizing).
-            unsafe {
-                *output[ch].add(written as usize) = value;
-            }
+            output[ch][written as usize] = value;
             written += 1;
             position += resampler.step;
             phase += resampler.remainder;

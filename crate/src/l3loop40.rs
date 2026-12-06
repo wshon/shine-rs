@@ -247,7 +247,6 @@ pub fn shine_iteration_loop(config: &mut ShineGlobalConfig40) {
                             config.wave.channels,
                             &mut config.l3loop,
                             &mut config.mdct_freq,
-                            &mut config.buffer,
                             &mut config.scalefactor,
                             config.resv_size,
                             config.resv_max,
