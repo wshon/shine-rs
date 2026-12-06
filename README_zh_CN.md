@@ -19,7 +19,7 @@
 - 🔄 **重采样** - 以低于输入的采样率编码（`-r`、`shine_initialise_at`）
 - 🚀 **AVX2 内核** - 运行时检测，支持时默认启用（`SHINE_KERNELS` / `kernels` 可选，plain 回退）
 - 🎵 **完整的 MP3 Layer III 支持** - 实现完整的 MP3 编码流水线
-- ⚡ **卓越性能** - 各指令集档位均快于 gcc 版 Shine C（1.07–1.23 倍），x86-64-v3 档位与 clang 持平；详见「性能和兼容性」
+- ⚡ **卓越性能** - 各指令集档位均快于 gcc 版 Shine C（1.07–1.23 倍），x86-64-v3 档位与 clang 持平；详见[「性能和兼容性」](#性能和兼容性)
 - 🔧 **灵活配置** - 支持多种采样率、比特率和声道模式
 - 📊 **标准兼容** - 符合 ISO/IEC 11172-3 标准
 - 🧪 **全面测试** - 包含单元测试、集成测试和与 Shine 的对比验证
@@ -98,39 +98,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-> 💡 **提示**: 项目还提供了底层接口，直接对应 Shine C 实现。详见 [高级 API 使用指南](docs/HIGH_LEVEL_API.md)。
+> 💡 **提示**: 项目还提供了底层接口，直接对应 Shine C 实现。详见 [mp3_encoder.rs](crate/src/mp3_encoder.rs)。
 
 ## 项目结构
 
 ```
 shine-rs/
-├── 📁 crate/                    # 发布的库代码 (shine-rs)
-│   ├── src/                     # 核心 MP3 编码器实现
-│   │   ├── bitstream.rs         # 比特流处理
-│   │   ├── encoder.rs           # 主编码器（底层接口）
-│   │   ├── mp3_encoder.rs       # 高级编码器接口
-│   │   ├── huffman.rs           # Huffman 编码
-│   │   ├── mdct.rs              # MDCT 变换
-│   │   ├── quantization.rs      # 量化算法
-│   │   ├── subband.rs           # 子带分析
-│   │   ├── tables.rs            # 查找表
-│   │   ├── reservoir.rs         # 比特池管理
-│   │   ├── error.rs             # 错误处理
-│   │   ├── types.rs             # 类型定义
-│   │   └── lib.rs               # 库入口
-│   ├── tests/                   # 库的单元测试
-│   └── Cargo.toml               # 库配置
-├── 📁 src/                      # CLI 工具代码
-│   ├── main.rs                  # WAV 转 MP3 命令行工具
-│   ├── util.rs                  # 工具函数（WAV 读取、PCM 处理等）
-│   └── lib.rs                   # CLI 工具库入口
-├── 📁 tests/                    # 集成测试和基准测试
-│   ├── encoder_benchmark.rs     # 性能基准测试
-│   ├── encoder_validation_*.rs  # 编码器验证测试
-│   └── audio/                   # 测试音频文件
-├── 📁 ref/shine/                # Shine C 参考实现
-├── 📁 docs/                     # 项目文档
-└── 📁 scripts/                  # 辅助脚本
+├── 📁 crate/src/                # 库代码：Shine 4.0 编码器（encoder40.rs、psy.rs、
+│                                # l3loop40.rs、mdct40.rs、subband40.rs 等），旧版模块
+│                                # 仍保留在原模块路径下
+├── 📁 src/                      # 命令行工具
+├── 📁 tests/                    # 集成与验证测试
+├── 📁 ref/shine40/              # Shine 4.0 C 参考（当前对照基准）
+├── 📁 ref/shine/                # 4.0 之前的 C 参考
+├── 📁 docs/                     # 发布指南
+└── 📁 scripts/                  # 基准与 oracle 构建脚本
 ```
 
 ### 核心算法流程
@@ -177,9 +159,6 @@ cargo build --release
 # 运行所有测试
 cargo test
 
-# 运行性能基准测试（纯编码口径，需 shine-ref 源码）
-SHINE_REF=ref/shine bash scripts/bench/build_and_run.sh
-
 # 运行集成测试
 cargo test --test integration_full_pipeline_validation
 
@@ -190,14 +169,6 @@ cargo test encoder_validation_cicd
 cargo run --release tests/audio/inputs/basic/sample-3s.wav output.mp3
 ```
 
-### 性能基准测试
-
-```bash
-SHINE_REF=ref/shine bash scripts/bench/build_and_run.sh
-```
-
-对比结果见下方「性能和兼容性」。
-
 ### 调试和开发
 
 ```bash
@@ -207,9 +178,6 @@ RUST_LOG=debug cargo run --release input.wav output.mp3
 # 限制编码帧数（调试用）
 cargo run --release input.wav output.mp3 --max-frames 5
 
-# 运行性能基准测试（纯编码口径，需 shine-ref 源码）
-SHINE_REF=ref/shine bash scripts/bench/build_and_run.sh
-
 # 详细输出模式
 cargo run --release input.wav output.mp3 --verbose
 ```
@@ -218,19 +186,9 @@ cargo run --release input.wav output.mp3 --verbose
 
 ### 🚀 性能优势
 
-本项目在保持算法完全一致的前提下，实现了卓越的编码性能：
+30 秒音乐（44.1 kHz / 128 kbps / 立体声，质量 1），Ryzen 9 5950X 虚拟机，交错重复取中位。纯编码耗时，不含文件读写。各行输出与 Shine C 逐字节一致。
 
-#### 性能对比
-
-对比 Shine-RS 与原始 Shine C 的**纯编码速度**：两端均先把音频解码到内存，再只测量编码核心（`shine_initialise` + 编码循环 + `flush`），不含文件读取与写入。
-
-复现方式（需 shine-ref 源码）：
-
-```bash
-SHINE_REF=ref/shine bash scripts/bench/build_and_run.sh
-```
-
-Shine 4.0 移植实测（2026-12，KVM 虚拟机内 Ryzen 9 5950X；30 秒音乐，44.1 kHz / 128 kbps / 立体声，质量 1；交错重复取中位；所有配置下输出与 Shine C 逐字节一致）：
+复现：`SHINE_REF=ref/shine40 bash scripts/bench/build_and_run.sh`
 
 | 指令集档位 | Rust | Shine C (gcc) | Shine C (clang) | Rust 对 gcc | Rust 对 clang |
 |---|---|---|---|---|---|
@@ -242,52 +200,20 @@ Shine 4.0 移植实测（2026-12，KVM 虚拟机内 Ryzen 9 5950X；30 秒音乐
 
 说明：
 
-- 仓库内构建经 `.cargo/config.toml` 默认 `target-cpu=native`；CI 因 runner 跨机型共享 `target/` 缓存而覆盖为可移植基线。拟将下限升至 `x86-64-v3`（2013 年后 CPU）实测与 `native` 在噪声内无差异。
-- 在 generic 与 native 档位，clang 版仍领先约 4–8%；x86-64-v3 档位两者持平。差距集中在分支/gather 重的循环（`count1_region`、`new_choose_table`）。移植侧的收益来自消除冗余拷贝（谱行、step 缓存槽）、切片形式的循环以及小量化助手的强制内联——全部保持输出不变，已由 oracle 矩阵验证逐字节一致。
-- 此前的 1.14–1.35 倍数字（2026-11-19，4.0 移植前、不同测试框架）不再适用于 4.0 移植，已由上述实测替代。
+- 本地构建默认 `target-cpu=native`（`.cargo/config.toml`），CI 用 generic 基线。升 v3 的实测速度和 native 差不多。
+- 和 clang 的差距在 generic/native 档约 4–8%，集中在查表循环（`count1_region`、`new_choose_table`）。
 
 
-#### 技术优势
+#### 要点
 
-- **算法保真**: 所有参考配置下与 Shine C 输出逐字节一致
-- **MDCT 热循环无溢出分支**: 回绕加法与 C 的 `+=` 一致，经 debug 溢出检查验证
-- **量化热循环无逐次 abs**: 直接复用每 granule 预计算一次的 `xrabs` 绝对值数组（值完全一致，含 `i32::MIN` 的饱和情形）
-- **LLVM LTO**: 全链接时优化，`codegen-units=1`，本地构建经 `.cargo/config.toml` 使用 `target-cpu=native`（CI 使用可移植基线）
-
-### 算法特征
-
-- **算法优化**: 基于 Shine 的定点 C 实现移植
-- **编码速度**: 按编译器/指令集不同与 Shine C 持平或更快（见上表）
-- **输出**: 与 Shine C 逐字节一致，经 SHA256 对照参考文件验证
-
-### 兼容性
-
-生成的 MP3 文件与以下解码器完全兼容：
-
-- FFmpeg/libmp3lame
-- Windows Media Player
-- VLC Media Player
-- 各种移动设备播放器
-- 所有符合 MP3 标准的播放器
-
-### 质量保证
-
-- **位级精确**: 与 Shine 生成完全相同的 MP3 比特流
-- **标准符合**: 严格遵循 ISO/IEC 11172-3 标准
-- **回归测试**: 防止算法修改引入的问题
-- **持续验证**: 每次修改都与 Shine 输出对比验证
+- 输出与 Shine C 逐字节一致（Q0/Q1/重采样矩阵验证）。
+- MDCT 热循环用 wrapping 加法，无溢出分支；量化复用预计算的 xrabs，不逐次算 abs。
+- LTO，codegen-units=1。输出符合 ISO/IEC 11172-3，FFmpeg/VLC 等播放器可播。
 
 ## 文档
 
-- [项目结构说明](docs/PROJECT_STRUCTURE.md) - 详细的项目组织结构
-- [测试数据框架](docs/TEST_DATA_FRAMEWORK.md) - 测试数据收集和验证系统
-- [帧数限制功能](docs/FRAME_LIMIT_FEATURE.md) - 调试和测试的帧数限制功能
-- [帧数限制快速参考](docs/FRAME_LIMIT_QUICK_REFERENCE.md) - 帧数限制功能的快速使用指南
-- [高级 API 使用指南](docs/HIGH_LEVEL_API.md) - 高级接口的使用方法
-- [日志系统使用指南](docs/LOGGING_SYSTEM.md) - 调试日志的配置和使用
-- [音频文件标准化](docs/AUDIO_FILES_STANDARDIZATION.md) - 测试音频文件的组织规范
-- [验证记录](docs/VERIFICATION_RECORD.md) - 与 Shine 实现的验证记录
-- [性能基准测试](tests/encoder_benchmark.rs) - Shine-RS vs Shine 性能对比
+- [English Documentation](README.md)
+- [发布指南](docs/PUBLISHING_GUIDE.md)
 
 ## 许可证
 

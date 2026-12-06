@@ -98,39 +98,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-> 💡 See [High-Level API Guide](docs/HIGH_LEVEL_API.md) for advanced usage.
+> 💡 See [mp3_encoder.rs](crate/src/mp3_encoder.rs) for advanced usage.
 
 ## Project Structure
 
 ```
 shine-rs/
-├── 📁 crate/                    # Published library (shine-rs)
-│   ├── src/                     # Core MP3 encoder
-│   │   ├── bitstream.rs         # Bitstream handling
-│   │   ├── encoder.rs           # Low-level API
-│   │   ├── mp3_encoder.rs       # High-level API
-│   │   ├── huffman.rs           # Huffman coding
-│   │   ├── mdct.rs              # MDCT transform
-│   │   ├── quantization.rs      # Quantization loop
-│   │   ├── subband.rs           # Subband analysis
-│   │   ├── tables.rs            # Lookup tables
-│   │   ├── reservoir.rs         # Bit reservoir
-│   │   ├── error.rs             # Error handling
-│   │   ├── types.rs             # Type definitions
-│   │   └── lib.rs               # Library entry
-│   ├── tests/                   # Library unit tests
-│   └── Cargo.toml               # Library config
+├── 📁 crate/src/                # Library: Shine 4.0 encoder (encoder40.rs, psy.rs,
+│                                # l3loop40.rs, mdct40.rs, subband40.rs, ...) plus the
+│                                # pre-4.0 modules under their original paths
 ├── 📁 src/                      # CLI tool
-│   ├── main.rs                  # WAV to MP3 CLI
-│   ├── util.rs                  # Utilities (WAV reading, PCM processing)
-│   └── lib.rs                   # CLI library entry
-├── 📁 tests/                    # Integration tests & benchmarks
-│   ├── encoder_benchmark.rs     # Performance benchmark
-│   ├── encoder_validation_*.rs  # Encoder validation tests
-│   └── audio/                   # Test audio files
-├── 📁 ref/shine/                # Shine C reference
-├── 📁 docs/                     # Documentation
-└── 📁 scripts/                  # Helper scripts
+├── 📁 tests/                    # Integration and validation tests
+├── 📁 ref/shine40/              # Shine 4.0 C reference (current oracle)
+├── 📁 ref/shine/                # Pre-4.0 C reference
+├── 📁 docs/                     # Publishing guide
+└── 📁 scripts/                  # Benchmark and oracle helpers
 ```
 
 ### Encoding Pipeline
@@ -179,9 +161,6 @@ cargo build --release
 # Run all tests
 cargo test
 
-# Run performance benchmark (pure-encode, needs shine-ref source)
-SHINE_REF=ref/shine bash scripts/bench/build_and_run.sh
-
 # Run integration tests
 cargo test --test integration_full_pipeline_validation
 
@@ -192,14 +171,6 @@ cargo test encoder_validation_cicd
 cargo run --release tests/audio/inputs/basic/sample-3s.wav output.mp3
 ```
 
-### Performance Benchmark
-
-```bash
-SHINE_REF=ref/shine bash scripts/bench/build_and_run.sh
-```
-
-Results are shown under [Performance and Compatibility](#performance-and-compatibility).
-
 ### Debug & Development
 
 ```bash
@@ -209,9 +180,6 @@ RUST_LOG=debug cargo run --release input.wav output.mp3
 # Limit encoding frames (debugging)
 cargo run --release input.wav output.mp3 --max-frames 5
 
-# Run performance benchmark (pure-encode, needs shine-ref source)
-SHINE_REF=ref/shine bash scripts/bench/build_and_run.sh
-
 # Verbose mode
 cargo run --release input.wav output.mp3 --verbose
 ```
@@ -220,19 +188,9 @@ cargo run --release input.wav output.mp3 --verbose
 
 ### 🚀 Performance
 
-This project achieves excellent encoding performance while keeping the algorithm exactly identical to Shine C.
+30 s music (44.1 kHz / 128 kbps / stereo, quality 1), Ryzen 9 5950X VM, interleaved runs, medians. Pure encode time, no file I/O. Output is byte-identical to Shine C in every row.
 
-#### Benchmark
-
-Compares the **pure encoding speed** of Shine-RS and Shine C: both decode audio into memory first, then time only the encoding core (`shine_initialise` + encode loop + `flush`), excluding file reads and writes.
-
-Reproduce (needs shine-ref source):
-
-```bash
-SHINE_REF=ref/shine bash scripts/bench/build_and_run.sh
-```
-
-Shine 4.0 port measurements (2026-12, KVM guest on Ryzen 9 5950X; 30 s music, 44.1 kHz / 128 kbps / stereo, quality 1; interleaved repetitions, medians; output byte-identical to Shine C in every configuration):
+Reproduce: `SHINE_REF=ref/shine40 bash scripts/bench/build_and_run.sh`
 
 | ISA level | Rust | Shine C (gcc) | Shine C (clang) | Rust vs gcc | Rust vs clang |
 |---|---|---|---|---|---|
@@ -244,49 +202,19 @@ Ratios are speed ratios at the same ISA level (>1 = Rust faster). Verified zero 
 
 Notes:
 
-- In-repo builds default to `target-cpu=native` via `.cargo/config.toml`; CI overrides it with the portable baseline because runners share a cached `target/` across CPUs. Raising the floor to `x86-64-v3` (2013+ CPUs) measured within noise of `native`.
-- At generic and native levels clang builds stay ~4–8% ahead; at x86-64-v3 the two are level. The gap concentrates in branch/gather-heavy loops (`count1_region`, `new_choose_table`). The port's wins came from removing redundant copies (spectrum rows, step-cache slots), slice-form loops, and forced inlining of the small quantize helpers — all output-preserving, verified byte-identical by the oracle matrices.
-- The earlier 1.14–1.35x figures (2026-11-19, pre-4.0-port, different harness) no longer apply to the 4.0 port and have been replaced by the measurements above.
+- Local builds default to `target-cpu=native` (`.cargo/config.toml`); CI uses the portable baseline. `x86-64-v3` measured the same as `native` within noise.
+- The clang gap at generic/native (~4–8%) sits in table-lookup loops (`count1_region`, `new_choose_table`).
 
-#### Technical Advantages
+#### Notes
 
-- **Algorithm fidelity**: byte-identical output to Shine C across all reference configurations
-- **No overflow branch in the MDCT hot loop**: wrapping add matches C's `+=`, verified under debug overflow checks
-- **No per-call abs in the quantizer hot loop**: reuses the `xrabs` values precomputed once per granule (identical values, including the saturating `i32::MIN` case)
-- **LLVM LTO**: full link-time optimization, `codegen-units=1`, `target-cpu=native` for local builds via `.cargo/config.toml` (CI uses the portable baseline)
-
-### Algorithm Characteristics
-
-- **Optimized algorithms**: ported from Shine's fixed-point C implementation
-- **Encoding speed**: on par with or faster than Shine C depending on compiler/ISA (see benchmark above)
-- **Output**: byte-identical to Shine C, verified by SHA256 against reference files
-
-### Compatibility
-
-Generated MP3 files are compatible with:
-- FFmpeg/libmp3lame
-- Windows Media Player
-- VLC Media Player
-- All standard MP3 players
-
-### Quality Guarantees
-
-- **Bit-exact**: Produces identical MP3 bitstreams to Shine
-- **Standard compliance**: ISO/IEC 11172-3
-- **Regression testing**: Prevents algorithm changes from introducing issues
-- **Continuous verification**: Every change validated against Shine output
+- Output matches Shine C byte for byte (Q0/Q1/resample matrices).
+- MDCT hot loop uses wrapping adds (no overflow branch); the quantizer reuses precomputed `xrabs` instead of recomputing abs.
+- LTO with `codegen-units=1`. Output is ISO/IEC 11172-3; FFmpeg/VLC and other players decode it.
 
 ## Documentation
 
-- [Project Structure](docs/PROJECT_STRUCTURE.md) — detailed project organization
-- [Test Data Framework](docs/TEST_DATA_FRAMEWORK.md) — test data collection and validation
-- [Frame Limit Feature](docs/FRAME_LIMIT_FEATURE.md) — frame limit for debugging and testing
-- [Frame Limit Quick Reference](docs/FRAME_LIMIT_QUICK_REFERENCE.md) — quick usage of frame limit
-- [High-Level API Guide](docs/HIGH_LEVEL_API.md) — advanced API usage
-- [Logging System](docs/LOGGING_SYSTEM.md) — debug logging configuration
-- [Audio File Standardization](docs/AUDIO_FILES_STANDARDIZATION.md) — test audio organization
-- [Verification Record](docs/VERIFICATION_RECORD.md) — verification against Shine
-- [Performance Benchmark](tests/encoder_benchmark.rs) — Shine-RS vs Shine comparison
+- [中文文档](README_zh_CN.md)
+- [Publishing guide](docs/PUBLISHING_GUIDE.md)
 
 ## License
 
