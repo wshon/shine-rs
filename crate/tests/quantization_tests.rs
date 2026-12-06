@@ -47,12 +47,12 @@ mod tests {
         // Test MP3 standard limits that our implementation must respect
 
         // Test that our granule info structure can hold valid MP3 values
-        let mut gr_info = GrInfo::default();
-
-        // Test setting maximum valid values
-        gr_info.part2_3_length = 4095; // 12-bit field maximum
-        gr_info.big_values = 288; // Granule size / 2 maximum
-        gr_info.global_gain = 255; // 8-bit field maximum
+        let gr_info = GrInfo {
+            part2_3_length: 4095, // 12-bit field maximum
+            big_values: 288,      // Granule size / 2 maximum
+            global_gain: 255,     // 8-bit field maximum
+            ..Default::default()
+        };
 
         assert!(
             gr_info.part2_3_length <= 4095,

@@ -11,6 +11,7 @@ mod tests {
     use std::mem;
 
     #[test]
+    #[allow(clippy::approx_constant)] // literals are C's truncated values, on purpose
     fn test_constants_match_shine() {
         // Verify that constants match shine's values exactly
         assert_eq!(GRANULE_SIZE, 576, "Granule size should match shine");

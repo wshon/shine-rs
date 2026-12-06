@@ -262,8 +262,8 @@ mod unit_tests {
         assert_eq!(config.bitrate, 320);
         assert_eq!(config.channels, 2);
         assert_eq!(config.stereo_mode, StereoMode::JointStereo);
-        assert_eq!(config.copyright, true);
-        assert_eq!(config.original, false);
+        assert!(config.copyright);
+        assert!(!config.original);
     }
 }
 
@@ -295,7 +295,7 @@ mod integration_tests {
         let final_data = encoder.finish().unwrap();
         // Should have some output
         assert!(
-            frames.len() > 0 || !final_data.is_empty(),
+            !frames.is_empty() || !final_data.is_empty(),
             "Should have encoded output"
         );
     }
@@ -324,7 +324,7 @@ mod integration_tests {
 
         let final_data = encoder.finish().unwrap();
         assert!(
-            frames.len() > 0 || !final_data.is_empty(),
+            !frames.is_empty() || !final_data.is_empty(),
             "Should have encoded output"
         );
     }
