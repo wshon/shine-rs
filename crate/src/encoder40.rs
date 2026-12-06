@@ -206,9 +206,9 @@ pub fn shine_initialise_at(pub_config: &ShineConfig, samplerate: i32) -> Option<
 }
 
 /// Open an encoder at `samplerate` with an explicit kernel set
-/// (`"avx2"` / `"plain"`; None selects by the `SHINE_KERNELS`
-/// environment variable, else the best set the processor
-/// supports). None on an invalid configuration or set.
+/// (`"avx2"` / `"plain"` / `"fearless"`; None selects by the
+/// `SHINE_KERNELS` environment variable, else the best set the
+/// processor supports). None on an invalid configuration or set.
 pub fn shine_initialise_at_kernels(
     pub_config: &ShineConfig,
     samplerate: i32,
@@ -508,7 +508,10 @@ impl ShineEncoder40 {
     }
 
     /// Encode interleaved samples (C
-    /// `shine_encode_buffer_interleaved`).
+    /// `shine_encode_buffer_interleaved`). `data` must hold at
+    /// least one pass (`shine_samples_per_pass` per channel);
+    /// exactly one pass is consumed per call, shorter input
+    /// panics, as in the C.
     pub fn shine_encode_buffer_interleaved<'a>(&'a mut self, data: &[i16]) -> (&'a [u8], i32) {
         let config = &mut self.config;
         let mut bufs: [&[i16]; MAX_CHANNELS] = [data, &[]];
