@@ -617,9 +617,9 @@ fn count1_region(ix: &mut [i32], end_in: i32, gi: &mut GrInfo) -> i32 {
     let mut i = nonzero_end(slice, end_in);
     let mut count1 = 0u32;
     let mut sums: u32 = 0;
-    // EXPERIMENT unroll: two quads per step, rear quad tested
-    // first exactly as the scalar walk did; independent
-    // accumulators (wrapping addition is associative).
+    // Unrolled two quads per step, rear quad tested first
+    // exactly as the scalar walk did; independent accumulators
+    // (wrapping addition is associative).
     let mut sums_hi: u32 = 0;
     let mut broke = false;
     for c in slice[..i as usize].rchunks_exact(8) {
@@ -884,7 +884,7 @@ pub fn new_choose_table(
     let mut i = begin;
     unsafe { std::hint::assert_unchecked(end as usize <= ix.len()) };
     if choice.count <= 4 {
-        // EXPERIMENT unroll: 4 independent accumulators clear the
+        // Unrolled x4: independent accumulators clear the
         // dependent add chain (wrapping addition is associative).
         let mut acc = [0u64; 4];
         while i + 8 <= end {
@@ -1163,7 +1163,7 @@ fn add_class_bits(ix: &[i32], begin: i32, end: i32, class: i32, sum: &mut ShineR
             sum.codes[0] = sum.codes[0].wrapping_add(SHINE_HUFFMAN_ESCAPE_COST[eidx] as u64);
         }
     } else if choice.count <= 4 {
-        // EXPERIMENT unroll x4 pairs, independent accumulators.
+        // Unrolled x4 pairs with independent accumulators.
         let mut acc = [0u64; 4];
         let (chunks, rem) = pair_chunks.as_chunks::<4>();
         for c in chunks {

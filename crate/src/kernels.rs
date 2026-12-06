@@ -409,7 +409,8 @@ pub fn line_energies(
 pub const KERNELS_PLAIN: i32 = 0;
 /// The AVX2 kernel set (C `shine_kernels_avx2`), where available.
 pub const KERNELS_AVX2: i32 = 1;
-/// The fearless_simd MDCT on top of the AVX2 set (prototype).
+/// The fearless_simd set: MDCT and attack peaks on
+/// fearless_simd, the rest on the AVX2 set.
 pub const KERNELS_FEARLESS: i32 = 2;
 
 /// Whether the running processor supports the AVX2 kernel set.
@@ -425,11 +426,11 @@ pub fn kernels_avx2_supported() -> bool {
 }
 
 /// Choose the kernel set for an encoder (C `shine_kernels_select`):
-/// `requested` (`"avx2"` / `"plain"`), else the `SHINE_KERNELS`
-/// environment variable, else the most preferred set the processor
-/// supports (AVX2 where present, then plain). Returns None when a
-/// forced set is unknown or unavailable, failing the initialisation
-/// like the C.
+/// `requested` (`"avx2"` / `"plain"` / `"fearless"`), else the
+/// `SHINE_KERNELS` environment variable, else the most preferred set
+/// the processor supports (AVX2 where present, then plain). Returns
+/// None when a forced set is unknown or unavailable, failing the
+/// initialisation like the C.
 pub fn shine_kernels_select(requested: Option<&str>) -> Option<i32> {
     let forced = requested
         .map(str::to_string)

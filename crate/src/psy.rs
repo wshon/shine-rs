@@ -712,7 +712,8 @@ fn spread_energy(
     idx_sum: &mut [i32],
 ) {
     let npart = layout.npart as usize;
-    // EXPERIMENT: bounds hints for LLVM (see bench notes).
+    // Bounds hints for LLVM: the gather indices below are in
+    // range by construction (partition/line counts from tables).
     unsafe { std::hint::assert_unchecked(npart <= PSY_NPART_MAX) };
     let mut energy_high = [0u32; PSY_NPART_MAX + PSY_SPREAD_ROW];
     let mut energy_low = [0u32; PSY_NPART_MAX + PSY_SPREAD_ROW];
