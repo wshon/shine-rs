@@ -174,18 +174,16 @@ fn encode_side_info(config: &mut ShineGlobalConfig40) {
     }
 
     if version == 3 {
-        for ch in 0..channels as usize {
-            for band in 0..4 {
-                let v = config.side_info.scfsi[ch][band] as u64;
-                bs.putbits(v, 1);
+        for ch in &config.side_info.scfsi[..channels as usize] {
+            for &v in ch {
+                bs.putbits(v as u64, 1);
             }
         }
     }
 
     let granules = config.mpeg.granules_per_frame;
-    for gr in 0..granules as usize {
-        for ch in 0..channels as usize {
-            let gi = config.side_info.gr[gr][ch];
+    for gr in &config.side_info.gr[..granules as usize] {
+        for &gi in &gr[..channels as usize] {
             bs.putbits(gi.part2_3_length as u64, 12);
             bs.putbits(gi.big_values as u64, 9);
             bs.putbits(gi.global_gain as u64, 8);
@@ -199,16 +197,16 @@ fn encode_side_info(config: &mut ShineGlobalConfig40) {
                 bs.putbits(1, 1);
                 bs.putbits(gi.block_type as u64, 2);
                 bs.putbits(0, 1);
-                for region in 0..2 {
-                    bs.putbits(gi.table_select[region] as u64, 5);
+                for &v in &gi.table_select[..2] {
+                    bs.putbits(v as u64, 5);
                 }
-                for window in 0..3 {
-                    bs.putbits(gi.subblock_gain[window] as u64, 3);
+                for &v in &gi.subblock_gain {
+                    bs.putbits(v as u64, 3);
                 }
             } else {
                 bs.putbits(0, 1);
-                for region in 0..3 {
-                    bs.putbits(gi.table_select[region] as u64, 5);
+                for &v in &gi.table_select {
+                    bs.putbits(v as u64, 5);
                 }
                 bs.putbits(gi.region0_count as u64, 4);
                 bs.putbits(gi.region1_count as u64, 3);
