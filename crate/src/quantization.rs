@@ -10,7 +10,7 @@
 use crate::huffman::SHINE_HUFFMAN_TABLE;
 use crate::tables::{SHINE_SCALE_FACT_BAND_INDEX, SHINE_SLEN1_TAB, SHINE_SLEN2_TAB};
 use crate::types::LN2;
-use crate::types::{GrInfo, ShineGlobalConfig, ShinePsyXmin, GRANULE_SIZE};
+use crate::types::{GrInfo, L3Loop, ShineGlobalConfig, ShinePsyXmin, ShineSideInfo, GRANULE_SIZE};
 
 /// Constants from shine (matches l3loop.c exactly)
 #[allow(dead_code)] // May be used in future implementations
@@ -53,7 +53,9 @@ pub fn shine_inner_loop(
     max_bits: i32,
     gr: i32,
     ch: i32,
-    config: &mut ShineGlobalConfig,
+    side_info: &mut ShineSideInfo,
+    l3loop: &mut L3Loop,
+    samplerate: i32,
 ) -> i32 {
     let mut bits: i32;
     let mut bvbits: i32;
@@ -61,7 +63,7 @@ pub fn shine_inner_loop(
     // Following shine's logic exactly:
     // if (max_bits < 0) cod_info->quantizerStepSize--;
     if max_bits < 0 {
-        let cod_info = &mut config.side_info.gr[gr as usize].ch[ch as usize].tt;
+        let cod_info = &mut side_info.gr[gr as usize].ch[ch as usize].tt;
         cod_info.quantizer_step_size -= 1;
     }
 
@@ -70,39 +72,38 @@ pub fn shine_inner_loop(
         // while (quantize(ix, ++cod_info->quantizerStepSize, config) > 8192)
         //   ; /* within table range? */
         let mut quantizer_step_size = {
-            let cod_info = &config.side_info.gr[gr as usize].ch[ch as usize].tt;
+            let cod_info = &side_info.gr[gr as usize].ch[ch as usize].tt;
             cod_info.quantizer_step_size
         };
 
         loop {
             quantizer_step_size += 1;
-            if quantize(ix, quantizer_step_size, config) <= 8192 {
+            if quantize(ix, quantizer_step_size, l3loop) <= 8192 {
                 break;
             }
         }
 
         // Update quantizer step size
         {
-            let cod_info = &mut config.side_info.gr[gr as usize].ch[ch as usize].tt;
+            let cod_info = &mut side_info.gr[gr as usize].ch[ch as usize].tt;
             cod_info.quantizer_step_size = quantizer_step_size;
         }
 
         // Process with current step size: rzero/count1/big_values + count1 table selection
         {
-            let cod_info = &mut config.side_info.gr[gr as usize].ch[ch as usize].tt;
+            let cod_info = &mut side_info.gr[gr as usize].ch[ch as usize].tt;
             calc_runlen(ix, cod_info);
             bits = count1_bitcount(ix, cod_info);
         }
 
         // Subdivide and select tables - use temporary variables to avoid borrowing conflicts
         {
-            let samplerate = config.wave.samplerate;
-            let cod_info = &mut config.side_info.gr[gr as usize].ch[ch as usize].tt;
+            let cod_info = &mut side_info.gr[gr as usize].ch[ch as usize].tt;
             subdivide_with_samplerate(cod_info, samplerate);
         }
 
         {
-            let cod_info = &mut config.side_info.gr[gr as usize].ch[ch as usize].tt;
+            let cod_info = &mut side_info.gr[gr as usize].ch[ch as usize].tt;
             bigv_tab_select(ix, cod_info); // codebook selection
             bvbits = bigv_bitcount(ix, cod_info); // bit count
         }
@@ -122,40 +123,37 @@ pub fn shine_inner_loop(
 /// The outer iteration loop controls the masking conditions
 /// of all scalefactorbands. It computes the best scalefac and
 /// global gain. This module calls the inner iteration loop.
+#[allow(clippy::too_many_arguments)] // field refs replace the one config
 pub fn shine_outer_loop(
     max_bits: i32,
-    _l3_xmin: &mut ShinePsyXmin, // the allowed distortion of the scalefactor
-    ix: &mut [i32],              // vector of quantized values ix(0..575)
+    _l3_xmin: &mut ShinePsyXmin,
+    ix: &mut [i32],
     gr: i32,
     ch: i32,
-    config: &mut ShineGlobalConfig,
+    side_info: &mut ShineSideInfo,
+    l3loop: &mut L3Loop,
+    samplerate: i32,
 ) -> i32 {
-    // Extract samplerate to avoid borrowing conflicts
-    let samplerate = config.wave.samplerate;
-
-    // Direct access to cod_info without cloning - major performance improvement
     let quantizer_step_size = bin_search_step_size_with_samplerate(
         max_bits,
         ix,
-        &mut config.side_info.gr[gr as usize].ch[ch as usize].tt,
+        &mut side_info.gr[gr as usize].ch[ch as usize].tt,
         samplerate,
-        &mut config.l3loop,
+        l3loop,
     );
 
-    let part2_length = part2_length(gr, ch, config) as u32;
+    let part2_length = part2_length(gr, ch, side_info) as u32;
     let huff_bits = max_bits - part2_length as i32;
 
-    // Update cod_info with extracted values
     {
-        let cod_info = &mut config.side_info.gr[gr as usize].ch[ch as usize].tt;
+        let cod_info = &mut side_info.gr[gr as usize].ch[ch as usize].tt;
         cod_info.quantizer_step_size = quantizer_step_size;
         cod_info.part2_length = part2_length;
     }
 
-    let bits = shine_inner_loop(ix, huff_bits, gr, ch, config);
+    let bits = shine_inner_loop(ix, huff_bits, gr, ch, side_info, l3loop, samplerate);
 
-    // Update final values
-    let cod_info = &mut config.side_info.gr[gr as usize].ch[ch as usize].tt;
+    let cod_info = &mut side_info.gr[gr as usize].ch[ch as usize].tt;
     cod_info.part2_3_length = cod_info.part2_length + bits as u32;
 
     cod_info.part2_3_length as i32
@@ -168,7 +166,6 @@ pub fn shine_iteration_loop(config: &mut ShineGlobalConfig) {
     let frame_num = crate::get_current_frame_number();
 
     let mut l3_xmin = ShinePsyXmin::default();
-    let mut ix: *mut i32;
 
     // Store xrmax for the first channel and granule for test data collection
     #[cfg(feature = "diagnostics")]
@@ -178,13 +175,12 @@ pub fn shine_iteration_loop(config: &mut ShineGlobalConfig) {
     for ch in (0..config.wave.channels).rev() {
         for gr in 0..config.mpeg.granules_per_frame {
             // setup pointers
-            ix = config.l3_enc[ch as usize][gr as usize].as_mut_ptr();
-            config.l3loop.xr = config.mdct_freq[ch as usize][gr as usize].as_ptr() as *mut i32;
 
             // Precalculate the square, abs, and maximum, for use later on.
             config.l3loop.xrmax = 0;
+            let xr = &config.mdct_freq[ch as usize][gr as usize];
             for i in (0..GRANULE_SIZE).rev() {
-                let xr_val = unsafe { *config.l3loop.xr.add(i) };
+                let xr_val = xr[i];
                 config.l3loop.xrsq[i] = mulsr(xr_val, xr_val);
                 config.l3loop.xrabs[i] = labs(xr_val);
                 if config.l3loop.xrabs[i] > config.l3loop.xrmax {
@@ -250,9 +246,16 @@ pub fn shine_iteration_loop(config: &mut ShineGlobalConfig) {
 
             // all spectral values zero ?
             let _part2_3_length = if config.l3loop.xrmax != 0 {
-                let ix_slice = unsafe { std::slice::from_raw_parts_mut(ix, GRANULE_SIZE) };
-                let length =
-                    shine_outer_loop(max_bits, &mut l3_xmin, ix_slice, gr, ch, config) as u32;
+                let length = shine_outer_loop(
+                    max_bits,
+                    &mut l3_xmin,
+                    &mut config.l3_enc[ch as usize][gr as usize],
+                    gr,
+                    ch,
+                    &mut config.side_info,
+                    &mut config.l3loop,
+                    config.wave.samplerate,
+                ) as u32;
 
                 // Update part2_3_length after outer loop
                 let cod_info = &mut config.side_info.gr[gr as usize].ch[ch as usize].tt;
@@ -437,26 +440,26 @@ fn calc_scfsi(l3_xmin: &mut ShinePsyXmin, ch: i32, gr: i32, config: &mut ShineGl
 
 /// Calculate part2 length (scalefactors)
 /// Corresponds to part2_length() in l3loop.c
-pub fn part2_length(gr: i32, ch: i32, config: &mut ShineGlobalConfig) -> i32 {
+pub fn part2_length(gr: i32, ch: i32, side_info: &ShineSideInfo) -> i32 {
     let mut bits = 0;
-    let gi = &config.side_info.gr[gr as usize].ch[ch as usize].tt;
+    let gi = &side_info.gr[gr as usize].ch[ch as usize].tt;
 
     let slen1 = SHINE_SLEN1_TAB[gi.scalefac_compress as usize % SHINE_SLEN1_TAB.len()];
     let slen2 = SHINE_SLEN2_TAB[gi.scalefac_compress as usize % SHINE_SLEN2_TAB.len()];
 
-    if gr == 0 || config.side_info.scfsi[ch as usize][0] == 0 {
+    if gr == 0 || side_info.scfsi[ch as usize][0] == 0 {
         bits += 6 * slen1;
     }
 
-    if gr == 0 || config.side_info.scfsi[ch as usize][1] == 0 {
+    if gr == 0 || side_info.scfsi[ch as usize][1] == 0 {
         bits += 5 * slen1;
     }
 
-    if gr == 0 || config.side_info.scfsi[ch as usize][2] == 0 {
+    if gr == 0 || side_info.scfsi[ch as usize][2] == 0 {
         bits += 5 * slen2;
     }
 
-    if gr == 0 || config.side_info.scfsi[ch as usize][3] == 0 {
+    if gr == 0 || side_info.scfsi[ch as usize][3] == 0 {
         bits += 5 * slen2;
     }
 
@@ -506,8 +509,8 @@ pub fn shine_loop_initialise(config: &mut ShineGlobalConfig) {
 }
 /// Quantize MDCT coefficients
 /// Corresponds to quantize() in l3loop.c
-pub fn quantize(ix: &mut [i32], stepsize: i32, config: &mut ShineGlobalConfig) -> i32 {
-    quantize_with_l3loop(ix, stepsize, &mut config.l3loop)
+pub fn quantize(ix: &mut [i32], stepsize: i32, l3loop: &mut L3Loop) -> i32 {
+    quantize_with_l3loop(ix, stepsize, l3loop)
 }
 
 /// Helper function to avoid borrowing conflicts

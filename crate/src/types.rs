@@ -71,7 +71,6 @@ pub struct PrivShineMpeg {
 #[derive(Debug)]
 pub struct L3Loop {
     /// Magnitudes of the spectral values
-    pub xr: *mut i32,
     /// xr squared
     pub xrsq: Box<[i32; GRANULE_SIZE]>, // Move to heap
     /// xr absolute
@@ -97,7 +96,6 @@ pub struct L3Loop {
 impl Default for L3Loop {
     fn default() -> Self {
         Self {
-            xr: std::ptr::null_mut(),
             xrsq: Box::new([0; GRANULE_SIZE]),
             xrabs: Box::new([0; GRANULE_SIZE]),
             xrmax: 0,
