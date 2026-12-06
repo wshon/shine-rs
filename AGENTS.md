@@ -87,7 +87,8 @@ Unsafe is permitted in hot loops for pointer arithmetic (MDCT, quantization). Ev
 - `crate/` — published library (core logic)
 - `src/` — CLI binary (WAV reader, argument parsing)
 - `tests/` — integration tests and benchmarks
-- `ref/shine/` — Shine C reference submodule (DO NOT MODIFY; `git submodule update --init ref/shine`)
+- `ref/shine40/` — Shine 4.0 C reference, primary oracle (DO NOT MODIFY)
+- `ref/shine/` — pre-4.0 C reference submodule (DO NOT MODIFY; `git submodule update --init ref/shine`)
 - `scripts/` — helper scripts and benchmarks
 - `docs/` — documentation
 
