@@ -350,17 +350,35 @@ fn encode_frame(
 
     if config.psy.is_some() {
         stride = shine_psy_block_types(config, stride, bufs);
-        // The subband reads the deinterleaved history the psy model
-        // just filled; copy it out so `config` stays borrowable.
-        let input = {
-            let psy = config.psy.as_deref_mut().expect("psy model present");
-            psy.input
-        };
+    }
+    // The subband reads the deinterleaved history the psy model
+    // just filled, lent in place: MdctParts borrows the config
+    // fields disjointly, so no copy is needed.
+    let mut parts = crate::mdct40::MdctParts {
+        channels: config.wave.channels,
+        granules: config.mpeg.granules_per_frame,
+        kernels: config.kernels,
+        samplerate_index: config.mpeg.samplerate_index,
+        side_info: &config.side_info,
+        subband_x: &mut config.subband.x,
+        l3_sb_sample: &mut config.l3_sb_sample,
+        mdct_freq: &mut config.mdct_freq,
+        psy: None,
+    };
+    if config.psy.is_some() {
         let off = crate::psy::PSY_INPUT_HISTORY - PSY_LOOKAHEAD;
-        let mut psy_bufs: [&[i16]; MAX_CHANNELS] = [&input[0][off..], &input[1][off..]];
-        shine_mdct_sub(config, stride, &mut psy_bufs);
+        let psy = config.psy.as_deref_mut().expect("psy model present");
+        let mut psy_bufs: [&[i16]; MAX_CHANNELS] = [&psy.input[0][off..], &psy.input[1][off..]];
+        parts.psy = Some(crate::mdct40::PsySpectra {
+            analysis_long: &mut psy.analysis_long,
+            short_lines: &mut psy.short_lines,
+            lowpass_long: &psy.lowpass_long,
+            lowpass_short: &psy.lowpass_short,
+            lowpass: psy.lowpass,
+        });
+        shine_mdct_sub(&mut parts, stride, &mut psy_bufs);
     } else {
-        shine_mdct_sub(config, stride, bufs);
+        shine_mdct_sub(&mut parts, stride, bufs);
     }
 
     if config.psy.is_some() {
