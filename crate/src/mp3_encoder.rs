@@ -102,13 +102,25 @@ impl Mp3EncoderConfig {
         self
     }
 
+    /// 设置版权标记
+    pub fn copyright(mut self, copyright: bool) -> Self {
+        self.copyright = copyright;
+        self
+    }
+
+    /// 设置原创标记
+    pub fn original(mut self, original: bool) -> Self {
+        self.original = original;
+        self
+    }
+
     /// 设置质量等级（0 = 快速路径，1 = 完整心理声学模型）
     pub fn quality(mut self, quality: i32) -> Self {
         self.quality = quality;
         self
     }
 
-    /// 选择内核集（"avx2" / "plain"）；默认自动选择
+    /// 选择内核集（"avx2" / "plain" / "fearless"）；默认自动选择
     pub fn kernels(mut self, kernels: &str) -> Self {
         self.kernels = Some(kernels.to_string());
         self
@@ -197,6 +209,21 @@ impl Mp3EncoderConfig {
 }
 
 /// 高级MP3编码器
+///
+/// # Example
+///
+/// ```
+/// use shine_rs::mp3_encoder::{Mp3Encoder, Mp3EncoderConfig};
+///
+/// let config = Mp3EncoderConfig::new()
+///     .sample_rate(44100)
+///     .bitrate(128);
+/// let mut encoder = Mp3Encoder::new(config).unwrap();
+/// let frames = encoder.encode_interleaved(&vec![0i16; 1152 * 2]).unwrap();
+/// let mut total: usize = frames.iter().map(Vec::len).sum();
+/// total += encoder.finish().unwrap().len();
+/// assert!(total > 0);
+/// ```
 #[derive(Debug)]
 pub struct Mp3Encoder {
     /// 底层shine编码器
@@ -480,4 +507,34 @@ pub fn encode_pcm_to_mp3(
     mp3_data.extend(final_data);
 
     Ok(mp3_data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_rejects_bad_fields() {
+        assert!(Mp3EncoderConfig::new().validate().is_ok());
+        assert!(Mp3EncoderConfig::new().channels(0).validate().is_err());
+        assert!(Mp3EncoderConfig::new().channels(3).validate().is_err());
+        assert!(Mp3EncoderConfig::new().quality(2).validate().is_err());
+        assert!(Mp3EncoderConfig::new().quality(-1).validate().is_err());
+        assert!(Mp3EncoderConfig::new().kernels("bogus").validate().is_err());
+        assert!(
+            Mp3EncoderConfig::new()
+                .kernels("fearless")
+                .validate()
+                .is_ok(),
+            "the fearless set name must pass validation"
+        );
+        assert!(Mp3EncoderConfig::new().sample_rate(0).validate().is_err());
+        assert!(Mp3EncoderConfig::new().bitrate(99999).validate().is_err());
+        // Stereo mode must agree with the channel count.
+        assert!(Mp3EncoderConfig::new()
+            .channels(1)
+            .stereo_mode(StereoMode::Stereo)
+            .validate()
+            .is_err());
+    }
 }
