@@ -121,4 +121,4 @@ git push -u origin feat/my-feature
 
 ## Performance
 
-Same-ISA pure-encode (2026-12, see README): Rust beats gcc-built C at every level (1.07–1.23x); vs clang: generic 0.92x, x86-64-v3 1.00x, native 0.94x. The gap (vs gcc) comes from replacing saturating add with `wrapping_add` in the MDCT hot loop and reusing precomputed `xrabs` values in the quantizer; `labs` keeps `saturating_abs` for safety. Profile before optimizing — MDCT and subband filter are the hot paths. Never sacrifice byte-identical output or boundary robustness for performance: verify with `encoder_validation_cicd`, `encoder_boundaries` (debug), and golden SHA256 tests. Use `scripts/bench/build_and_run.sh` for reproducible benchmarks.
+Same-ISA pure-encode: see README for current numbers. Profile before optimizing — MDCT and subband filter are the hot paths. Never sacrifice byte-identical output or boundary robustness for performance: verify with `encoder_validation_cicd`, `encoder_boundaries` (debug), and golden SHA256 tests. Use `scripts/bench/build_and_run.sh` for reproducible benchmarks.
