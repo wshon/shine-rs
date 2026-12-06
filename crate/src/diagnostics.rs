@@ -526,12 +526,9 @@ impl Encoder {
         // Note: Frame collection is started in shine_encode_buffer_interleaved
         // No need to start it here to avoid duplicate calls
 
-        // Prepare sample data
-        let sample_ptr = samples.as_ptr();
-
         // Encode frame and immediately copy the data to avoid borrow issues
         let (frame_data_slice, written) =
-            unsafe { shine_encode_buffer_interleaved(&mut self.config, sample_ptr)? };
+            shine_encode_buffer_interleaved(&mut self.config, samples)?;
         let frame_data = frame_data_slice.to_vec(); // Copy immediately
 
         // Now we can safely access self.config again
