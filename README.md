@@ -234,13 +234,13 @@ SHINE_REF=ref/shine bash scripts/bench/build_and_run.sh
 
 Shine 4.0 port measurements (2026-12, KVM guest on Ryzen 9 5950X; 30 s music, 44.1 kHz / 128 kbps / stereo, quality 1; interleaved repetitions, medians; output byte-identical to Shine C in every configuration):
 
-| ISA level | Rust | Shine C (gcc) | Shine C (clang) |
-|---|---|---|---|
-| generic (SSE2 baseline) | 0.208 s | 0.223 s | 0.191 s |
-| x86-64-v3 | 0.188 s | 0.226 s | 0.188 s |
-| native | 0.183 s | 0.225 s | 0.172 s |
+| ISA level | Rust | Shine C (gcc) | Shine C (clang) | Rust vs gcc | Rust vs clang |
+|---|---|---|---|---|---|
+| generic (SSE2 baseline) | 0.208 s | 0.223 s | 0.191 s | 1.07x | 0.92x |
+| x86-64-v3 | 0.188 s | 0.226 s | 0.188 s | 1.20x | 1.00x |
+| native | 0.183 s | 0.225 s | 0.172 s | 1.23x | 0.94x |
 
-Same-level ratios (Rust vs C): generic 1.07x vs gcc / 0.92x vs clang; x86-64-v3 1.20x / 1.00x; native 1.23x / 0.94x. (Verified zero AVX-512 instructions in the v3 binaries of either side.)
+Ratios are speed ratios at the same ISA level (>1 = Rust faster). Verified zero AVX-512 instructions in the v3 binaries of either side.
 
 Notes:
 

@@ -232,13 +232,13 @@ SHINE_REF=ref/shine bash scripts/bench/build_and_run.sh
 
 Shine 4.0 移植实测（2026-12，KVM 虚拟机内 Ryzen 9 5950X；30 秒音乐，44.1 kHz / 128 kbps / 立体声，质量 1；交错重复取中位；所有配置下输出与 Shine C 逐字节一致）：
 
-| 指令集档位 | Rust | Shine C (gcc) | Shine C (clang) |
-|---|---|---|---|
-| generic（SSE2 基线） | 0.208 s | 0.223 s | 0.191 s |
-| x86-64-v3 | 0.188 s | 0.226 s | 0.188 s |
-| native | 0.183 s | 0.225 s | 0.172 s |
+| 指令集档位 | Rust | Shine C (gcc) | Shine C (clang) | Rust 对 gcc | Rust 对 clang |
+|---|---|---|---|---|---|
+| generic（SSE2 基线） | 0.208 s | 0.223 s | 0.191 s | 1.07x | 0.92x |
+| x86-64-v3 | 0.188 s | 0.226 s | 0.188 s | 1.20x | 1.00x |
+| native | 0.183 s | 0.225 s | 0.172 s | 1.23x | 0.94x |
 
-同档位比值（Rust 对 C）：generic 对 gcc 1.07x / 对 clang 0.92x；x86-64-v3 为 1.20x / 1.00x；native 为 1.23x / 0.94x。（已验证两边 v3 二进制零 AVX-512 指令。）
+比值为同档位速度比（>1 = Rust 更快）。已验证两边 v3 二进制零 AVX-512 指令。
 
 说明：
 
