@@ -465,9 +465,7 @@ pub fn shine_kernels_name(set: i32) -> &'static str {
 pub fn filter_dispatch(set: i32, x: &[i32], s: &mut [[i32; 32]; 18]) {
     #[cfg(target_arch = "x86_64")]
     if set == KERNELS_AVX2 {
-        // SAFETY: `set` is KERNELS_AVX2 only after runtime detection
-        // in shine_kernels_select at encoder initialisation.
-        unsafe { crate::kernels_avx2::filter_avx2(x, s) }
+        crate::kernels_avx2::filter_avx2(x, s);
         return;
     }
     filter_plain(x, s)
@@ -484,8 +482,7 @@ pub fn mdct_dispatch(
 ) {
     #[cfg(target_arch = "x86_64")]
     if set == KERNELS_AVX2 {
-        // SAFETY: see filter_dispatch.
-        unsafe { crate::kernels_avx2::mdct_avx2(previous, current, window, long_out, short_out) }
+        crate::kernels_avx2::mdct_avx2(previous, current, window, long_out, short_out);
         return;
     }
     mdct_plain(previous, current, window, long_out, short_out)
@@ -496,8 +493,7 @@ pub fn mdct_dispatch(
 pub fn ix_max_nonzero_dispatch(set: i32, ix: &[i32], nonzero: &mut i32) -> u32 {
     #[cfg(target_arch = "x86_64")]
     if set == KERNELS_AVX2 {
-        // SAFETY: see filter_dispatch.
-        return unsafe { crate::kernels_avx2::ix_max_nonzero_avx2(ix, nonzero) };
+        return crate::kernels_avx2::ix_max_nonzero_avx2(ix, nonzero);
     }
     ix_max_nonzero(ix, nonzero)
 }
@@ -513,8 +509,7 @@ pub fn attack_peaks_dispatch(
 ) {
     #[cfg(target_arch = "x86_64")]
     if set == KERNELS_AVX2 {
-        // SAFETY: see filter_dispatch.
-        unsafe { crate::kernels_avx2::attack_peaks_avx2(input, taps, h, peaks) }
+        crate::kernels_avx2::attack_peaks_avx2(input, taps, h, peaks);
         return;
     }
     attack_peaks(input, taps, h, peaks)
@@ -532,12 +527,9 @@ pub fn line_energies_dispatch(
 ) {
     #[cfg(target_arch = "x86_64")]
     if set == KERNELS_AVX2 {
-        // SAFETY: see filter_dispatch.
-        unsafe {
-            crate::kernels_avx2::line_energies_avx2(
-                magnitude, shift, shift_t, rescale, energy, energy_t,
-            )
-        }
+        crate::kernels_avx2::line_energies_avx2(
+            magnitude, shift, shift_t, rescale, energy, energy_t,
+        );
         return;
     }
     line_energies(magnitude, shift, shift_t, rescale, energy, energy_t)

@@ -518,8 +518,17 @@ unsafe fn filter_dct3_batch_avx2(
 /// # Safety
 /// Requires AVX2 (the caller detects it); `x` must hold at least
 /// 1056 samples, as in `filter_plain`.
+pub fn filter_avx2(x: &[i32], s: &mut [[i32; 32]; 18]) {
+    if is_x86_feature_detected!("avx2") {
+        // SAFETY: AVX2 support verified by the detection above.
+        unsafe { filter_avx2_impl(x, s) }
+    } else {
+        crate::kernels::filter_plain(x, s)
+    }
+}
+
 #[target_feature(enable = "avx2")]
-pub unsafe fn filter_avx2(x: &[i32], s: &mut [[i32; 32]; 18]) {
+unsafe fn filter_avx2_impl(x: &[i32], s: &mut [[i32; 32]; 18]) {
     let mut folded = [[0i32; FOLDED_WIDTH]; 18];
     filter_fold_centre(x, &mut folded);
     for first in (1..=32).step_by(8) {
@@ -567,8 +576,23 @@ unsafe fn mdct_fold_avx2(input: &[L4], window: &[i32], n: usize, u: &mut [L4]) {
 /// # Safety
 /// Requires AVX2; `long_out` must hold at least 576 values and
 /// `short_out`, when given, the plain contract's arrays.
+pub fn mdct_avx2(
+    previous: &[[i32; 32]; 18],
+    current: &[[i32; 32]; 18],
+    window: &[i32; 36],
+    long_out: &mut [i32],
+    short_out: Option<&mut [[i32; 192]; 3]>,
+) {
+    if is_x86_feature_detected!("avx2") {
+        // SAFETY: AVX2 support verified by the detection above.
+        unsafe { mdct_avx2_impl(previous, current, window, long_out, short_out) }
+    } else {
+        crate::kernels::mdct_plain(previous, current, window, long_out, short_out)
+    }
+}
+
 #[target_feature(enable = "avx2")]
-pub unsafe fn mdct_avx2(
+unsafe fn mdct_avx2_impl(
     previous: &[[i32; 32]; 18],
     current: &[[i32; 32]; 18],
     window: &[i32; 36],
@@ -605,8 +629,17 @@ pub unsafe fn mdct_avx2(
 ///
 /// # Safety
 /// Requires AVX2.
+pub fn ix_max_nonzero_avx2(ix: &[i32], nonzero: &mut i32) -> u32 {
+    if is_x86_feature_detected!("avx2") {
+        // SAFETY: AVX2 support verified by the detection above.
+        unsafe { ix_max_nonzero_avx2_impl(ix, nonzero) }
+    } else {
+        crate::kernels::ix_max_nonzero(ix, nonzero)
+    }
+}
+
 #[target_feature(enable = "avx2")]
-pub unsafe fn ix_max_nonzero_avx2(ix: &[i32], nonzero: &mut i32) -> u32 {
+unsafe fn ix_max_nonzero_avx2_impl(ix: &[i32], nonzero: &mut i32) -> u32 {
     let zero = _mm256_setzero_si256();
     let ones = _mm256_set1_epi32(-1);
     let mut max = zero;
@@ -701,8 +734,17 @@ unsafe fn attack_filter_run(
 /// # Safety
 /// Requires AVX2; `input` must hold at least 594 samples, as in
 /// `attack_peaks`.
+pub fn attack_peaks_avx2(input: &[i16], taps: &[i32; 5], h: &mut [i64; 576], peaks: &mut [i64; 9]) {
+    if is_x86_feature_detected!("avx2") {
+        // SAFETY: AVX2 support verified by the detection above.
+        unsafe { attack_peaks_avx2_impl(input, taps, h, peaks) }
+    } else {
+        crate::kernels::attack_peaks(input, taps, h, peaks)
+    }
+}
+
 #[target_feature(enable = "avx2")]
-pub unsafe fn attack_peaks_avx2(
+unsafe fn attack_peaks_avx2_impl(
     input: &[i16],
     taps: &[i32; 5],
     h: &mut [i64; 576],
@@ -752,8 +794,24 @@ pub unsafe fn attack_peaks_avx2(
 ///
 /// # Safety
 /// Requires AVX2; the three slices must have equal length.
+pub fn line_energies_avx2(
+    magnitude: &[u32],
+    shift: u32,
+    shift_t: u32,
+    rescale: u32,
+    energy: &mut [u64],
+    energy_t: &mut [u64],
+) {
+    if is_x86_feature_detected!("avx2") {
+        // SAFETY: AVX2 support verified by the detection above.
+        unsafe { line_energies_avx2_impl(magnitude, shift, shift_t, rescale, energy, energy_t) }
+    } else {
+        crate::kernels::line_energies(magnitude, shift, shift_t, rescale, energy, energy_t)
+    }
+}
+
 #[target_feature(enable = "avx2")]
-pub unsafe fn line_energies_avx2(
+unsafe fn line_energies_avx2_impl(
     magnitude: &[u32],
     shift: u32,
     shift_t: u32,
