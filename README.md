@@ -19,7 +19,7 @@ Since 0.2.0 the primary implementation is a full port of **Shine 4.0** (`toots/s
 - 🔄 **Resampling** — encode at a lower rate than the input (`-r`, `shine_initialise_at`)
 - 🚀 **AVX2 kernels** — runtime-detected SIMD set, on by default where supported (`SHINE_KERNELS` / `kernels` to select; plain fallback)
 - 🎵 **Full MP3 Layer III** — complete encoding pipeline
-- ⚡ **Great performance** — matches or beats gcc-built Shine C (1.10x) and edges ahead of clang at the same ISA level (1.03x at x86-64-v3); see [Performance](#performance-and-compatibility)
+- ⚡ **Great performance** — beats gcc-built Shine C at every ISA level (1.07–1.23x) and matches clang at x86-64-v3; see [Performance](#performance-and-compatibility)
 - 🔧 **Flexible** — multiple sample rates, bitrates, and channel modes
 - 📊 **Standard-compliant** — ISO/IEC 11172-3
 - 🧪 **Well-tested** — unit tests, integration tests, and reference validation
@@ -234,22 +234,18 @@ SHINE_REF=ref/shine bash scripts/bench/build_and_run.sh
 
 Shine 4.0 port measurements (2026-12, KVM guest on Ryzen 9 5950X; 30 s music, 44.1 kHz / 128 kbps / stereo, quality 1; interleaved repetitions, medians; output byte-identical to Shine C in every configuration):
 
-| Build | ISA level | Encode time | vs clang generic |
+| ISA level | Rust | Shine C (gcc) | Shine C (clang) |
 |---|---|---|---|
-| Rust | portable baseline (`generic`, SSE2) | ~0.22 s | 0.95–0.96x |
-| Rust | `x86-64-v3` (AVX2 level) | ~0.18–0.20 s | 1.01–1.07x |
-| Rust | `native` (repo default, see below) | ~0.20 s | 1.06–1.07x |
-| Shine C (gcc) | `generic` | ~0.22 s | 0.85x |
-| Shine C (clang) | `generic` | ~0.19 s | 1.00x |
-| Shine C (clang) | `x86-64-v3` | ~0.20 s | 1.03x |
-| Shine C (clang) | `native` | ~0.17–0.19 s | 1.08–1.16x |
+| generic (SSE2 baseline) | 0.208 s | 0.223 s | 0.191 s |
+| x86-64-v3 | 0.188 s | 0.226 s | 0.188 s |
+| native | 0.183 s | 0.225 s | 0.172 s |
 
-Same-ISA pairing (both `x86-64-v3`; verified zero AVX-512 instructions in either binary): Rust runs at **1.03x** of clang-built Shine C. Against gcc-built Shine C at the portable baseline, Rust is **1.10x**.
+Same-level ratios (Rust vs C): generic 1.07x vs gcc / 0.92x vs clang; x86-64-v3 1.20x / 1.00x; native 1.23x / 0.94x. (Verified zero AVX-512 instructions in the v3 binaries of either side.)
 
 Notes:
 
 - In-repo builds default to `target-cpu=native` via `.cargo/config.toml`; CI overrides it with the portable baseline because runners share a cached `target/` across CPUs. Raising the floor to `x86-64-v3` (2013+ CPUs) measured within noise of `native`.
-- The remaining same-ISA gap to clang sits in branch/gather-heavy loops (`count1_region`, `new_choose_table`). The port's wins came from removing redundant copies (spectrum rows, step-cache slots), slice-form loops, and forced inlining of the small quantize helpers — all output-preserving, verified byte-identical by the oracle matrices.
+- At generic and native levels clang builds stay ~4–8% ahead; at x86-64-v3 the two are level. The gap concentrates in branch/gather-heavy loops (`count1_region`, `new_choose_table`). The port's wins came from removing redundant copies (spectrum rows, step-cache slots), slice-form loops, and forced inlining of the small quantize helpers — all output-preserving, verified byte-identical by the oracle matrices.
 - The earlier 1.14–1.35x figures (2026-11-19, pre-4.0-port, different harness) no longer apply to the 4.0 port and have been replaced by the measurements above.
 
 #### Technical Advantages

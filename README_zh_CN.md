@@ -19,7 +19,7 @@
 - 🔄 **重采样** - 以低于输入的采样率编码（`-r`、`shine_initialise_at`）
 - 🚀 **AVX2 内核** - 运行时检测，支持时默认启用（`SHINE_KERNELS` / `kernels` 可选，plain 回退）
 - 🎵 **完整的 MP3 Layer III 支持** - 实现完整的 MP3 编码流水线
-- ⚡ **卓越性能** - 与 gcc 版 Shine C 持平或更快（1.10 倍），同指令集档位下反超 clang（x86-64-v3 时 1.03 倍）；详见「性能和兼容性」
+- ⚡ **卓越性能** - 各指令集档位均快于 gcc 版 Shine C（1.07–1.23 倍），x86-64-v3 档位与 clang 持平；详见「性能和兼容性」
 - 🔧 **灵活配置** - 支持多种采样率、比特率和声道模式
 - 📊 **标准兼容** - 符合 ISO/IEC 11172-3 标准
 - 🧪 **全面测试** - 包含单元测试、集成测试和与 Shine 的对比验证
@@ -232,22 +232,18 @@ SHINE_REF=ref/shine bash scripts/bench/build_and_run.sh
 
 Shine 4.0 移植实测（2026-12，KVM 虚拟机内 Ryzen 9 5950X；30 秒音乐，44.1 kHz / 128 kbps / 立体声，质量 1；交错重复取中位；所有配置下输出与 Shine C 逐字节一致）：
 
-| 构建 | 指令集档位 | 编码耗时 | 相对 clang generic |
+| 指令集档位 | Rust | Shine C (gcc) | Shine C (clang) |
 |---|---|---|---|
-| Rust | 可移植基线（`generic`，SSE2） | ~0.22 s | 0.95–0.96x |
-| Rust | `x86-64-v3`（AVX2 档） | ~0.18–0.20 s | 1.01–1.07x |
-| Rust | `native`（仓库默认，见下） | ~0.20 s | 1.06–1.07x |
-| Shine C (gcc) | `generic` | ~0.22 s | 0.85x |
-| Shine C (clang) | `generic` | ~0.19 s | 1.00x |
-| Shine C (clang) | `x86-64-v3` | ~0.20 s | 1.03x |
-| Shine C (clang) | `native` | ~0.17–0.19 s | 1.08–1.16x |
+| generic（SSE2 基线） | 0.208 s | 0.223 s | 0.191 s |
+| x86-64-v3 | 0.188 s | 0.226 s | 0.188 s |
+| native | 0.183 s | 0.225 s | 0.172 s |
 
-同档位配对（均为 `x86-64-v3`，已验证两边二进制零 AVX-512 指令）：Rust 为 clang 版 Shine C 的 **1.03x**（同档位反超）。相对可移植基线下的 gcc 版 Shine C，Rust 为 **1.10x**。
+同档位比值（Rust 对 C）：generic 对 gcc 1.07x / 对 clang 0.92x；x86-64-v3 为 1.20x / 1.00x；native 为 1.23x / 0.94x。（已验证两边 v3 二进制零 AVX-512 指令。）
 
 说明：
 
 - 仓库内构建经 `.cargo/config.toml` 默认 `target-cpu=native`；CI 因 runner 跨机型共享 `target/` 缓存而覆盖为可移植基线。拟将下限升至 `x86-64-v3`（2013 年后 CPU）实测与 `native` 在噪声内无差异。
-- 与 clang 的同档位剩余差距集中在分支/gather 重的循环（`count1_region`、`new_choose_table`）。移植侧的收益来自消除冗余拷贝（谱行、step 缓存槽）、切片形式的循环以及小量化助手的强制内联——全部保持输出不变，已由 oracle 矩阵验证逐字节一致。
+- 在 generic 与 native 档位，clang 版仍领先约 4–8%；x86-64-v3 档位两者持平。差距集中在分支/gather 重的循环（`count1_region`、`new_choose_table`）。移植侧的收益来自消除冗余拷贝（谱行、step 缓存槽）、切片形式的循环以及小量化助手的强制内联——全部保持输出不变，已由 oracle 矩阵验证逐字节一致。
 - 此前的 1.14–1.35 倍数字（2026-11-19，4.0 移植前、不同测试框架）不再适用于 4.0 移植，已由上述实测替代。
 
 
