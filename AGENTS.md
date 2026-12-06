@@ -24,8 +24,8 @@ cargo build --release
 # CLI tool (WAV to MP3)
 cargo run --release --bin shine-rs-cli -- input.wav output.mp3
 
-# Performance benchmark (needs the Shine C reference submodule: git submodule update --init ref/shine)
-SHINE_REF=ref/shine bash scripts/bench/build_and_run.sh
+# Performance benchmark (4.0 port: ref/shine40; pre-4.0 modules: ref/shine)
+SHINE_REF=ref/shine40 bash scripts/bench/build_and_run.sh
 ```
 
 ## Coding Rules
@@ -34,7 +34,7 @@ SHINE_REF=ref/shine bash scripts/bench/build_and_run.sh
 
 All core algorithms must match the Shine C reference implementation exactly. Before modifying any code in `crate/src/bitstream.rs`, `crate/src/quantization.rs`, `crate/src/mdct.rs`, `crate/src/subband.rs`, or `crate/src/huffman.rs`:
 
-1. Compare against the C code under `ref/shine/src/lib/`
+1. Compare against the C code under `ref/shine40/src/lib/` (4.0 port) or `ref/shine/src/lib/` (pre-4.0 modules)
 2. Run `cargo test encoder_validation_cicd` to verify SHA256 output matches
 3. Run `cargo test -p shine-rs --test encoder_boundaries` under debug (`overflow-checks = true`) — boundary inputs like `i32::MIN` and full-scale audio must not panic
 4. Do NOT simplify, skip steps, or "optimize" in ways that change output
