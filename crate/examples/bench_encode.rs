@@ -3,10 +3,7 @@
 //! shine_initialise + encode loop + flush. Output is discarded (no file I/O).
 //! Usage: cargo run --release --example bench_encode -- <wav> <bitrate>
 
-use shine_rs::{
-    shine_encode_buffer_interleaved, shine_flush, shine_initialise, shine_set_config_mpeg_defaults,
-    ShineConfig, ShineMpeg, ShineWave,
-};
+use shine_rs::{shine_initialise, shine_set_config_mpeg_defaults, ShineConfig};
 use std::env;
 use std::time::Instant;
 
@@ -25,21 +22,12 @@ fn main() {
     drop(reader);
 
     // --- pure encode (TIMED) ---
-    let mut config = ShineConfig {
-        wave: ShineWave {
-            channels,
-            samplerate: sample_rate,
-        },
-        mpeg: ShineMpeg {
-            mode: if channels > 1 { 0 } else { 3 },
-            bitr: bitrate,
-            emph: 0,
-            copyright: 0,
-            original: 1,
-        },
-    };
+    let mut config = ShineConfig::default();
     shine_set_config_mpeg_defaults(&mut config.mpeg);
-    config.mpeg.bitr = bitrate;
+    config.wave.samplerate = sample_rate;
+    config.wave.channels = channels;
+    config.mpeg.mode = if channels > 1 { 0 } else { 3 };
+    config.mpeg.bitrate = bitrate;
 
     let spp = if sample_rate >= 32000 { 1152 } else { 576 };
     let frame_samples = spp * channels as usize;
@@ -52,13 +40,13 @@ fn main() {
         let n = std::cmp::min(frame_samples, pcm.len() - pos);
         let mut buf = vec![0i16; frame_samples];
         buf[..n].copy_from_slice(&pcm[pos..pos + n]);
-        let (_, written) =
-            unsafe { shine_encode_buffer_interleaved(&mut enc, buf.as_ptr()) }.unwrap();
-        total += written;
+        let (_, written) = enc.shine_encode_buffer_interleaved(&buf);
+        total += written.max(0) as usize;
         pos += n;
     }
-    let (_, w) = shine_flush(&mut enc);
-    total += w;
+    let (_, w) = enc.shine_flush();
+    total += w.max(0) as usize;
+    enc.shine_close();
     let elapsed = start.elapsed().as_secs_f64();
 
     println!("{:.1}x realtime", duration / elapsed);
