@@ -602,6 +602,7 @@ fn first_line_energies(magnitude: &[u32], shift: u32, energy: &mut [u64], energy
 
 /// Line energies, partition sums and tonality for one spectrum.
 /// Returns the log2 total energy.
+#[multiversion::multiversion(targets = "simd")]
 fn analyse_in(
     layout: &PsyLayout,
     tonal_lines: &[i16],
@@ -613,6 +614,8 @@ fn analyse_in(
     let start = layout.start;
     let lines = layout.lines as usize;
     let npart = layout.npart as usize;
+    unsafe { std::hint::assert_unchecked(npart <= PSY_NPART_MAX) };
+    unsafe { std::hint::assert_unchecked(lines <= GRANULE_SIZE) };
     let mut max_t = [0u64; PSY_NPART_MAX];
     let mut avg_t = [0u64; PSY_NPART_MAX];
     let mut energy_t = [0u64; GRANULE_SIZE];
@@ -700,6 +703,7 @@ fn linear_energy(x: i32) -> u64 {
 
 /// The spread energy of each partition, before the average masking
 /// index, and the sum of the indices it spans.
+#[multiversion::multiversion(targets = "simd")]
 fn spread_energy(
     layout: &PsyLayout,
     spread_rows: &[[u32; PSY_SPREAD_ROW]],
@@ -708,13 +712,17 @@ fn spread_energy(
     idx_sum: &mut [i32],
 ) {
     let npart = layout.npart as usize;
+    // EXPERIMENT: bounds hints for LLVM (see bench notes).
+    unsafe { std::hint::assert_unchecked(npart <= PSY_NPART_MAX) };
     let mut energy_high = [0u32; PSY_NPART_MAX + PSY_SPREAD_ROW];
     let mut energy_low = [0u32; PSY_NPART_MAX + PSY_SPREAD_ROW];
     let mut attenuated = [0i32; PSY_NPART_MAX];
     let mut idx_before = [0i32; PSY_NPART_MAX + 1];
     let mut loudest = ZERO;
     for p in 0..npart {
-        attenuated[p] = scale(parts.eb[p], PSY_TAB[parts.idx[p] as usize]);
+        let pidx = parts.idx[p] as usize;
+        unsafe { std::hint::assert_unchecked(pidx < PSY_TAB.len()) };
+        attenuated[p] = scale(parts.eb[p], PSY_TAB[pidx]);
         loudest = loudest.max(attenuated[p]);
         idx_before[p + 1] = idx_before[p] + parts.idx[p];
     }
@@ -733,10 +741,15 @@ fn spread_energy(
         let hi = layout.spread_hi[b] as usize;
         let row = &spread_rows[b];
         let mut sum: u64 = 0;
-        for j in 0..PSY_SPREAD_ROW {
+        unsafe { std::hint::assert_unchecked(lo + PSY_SPREAD_ROW <= energy_high.len()) };
+        for ((&eh, &el), &rw) in energy_high[lo..lo + PSY_SPREAD_ROW]
+            .iter()
+            .zip(energy_low[lo..lo + PSY_SPREAD_ROW].iter())
+            .zip(row.iter())
+        {
             sum = sum
-                .wrapping_add(energy_high[lo + j] as u64 * row[j] as u64)
-                .wrapping_add((energy_low[lo + j] as u64 * row[j] as u64) >> SPREAD_SHIFT);
+                .wrapping_add(eh as u64 * rw as u64)
+                .wrapping_add((el as u64 * rw as u64) >> SPREAD_SHIFT);
         }
         ecb[b] = if sum != 0 {
             log2_q16(sum)
@@ -786,6 +799,7 @@ fn mask_adjust(
 }
 
 /// Spreading, pre-echo limit, tonal ceiling, lowering.
+#[multiversion::multiversion(targets = "simd")]
 fn threshold_core(
     row: &PsyBitrateRow,
     channels: i32,
@@ -811,9 +825,11 @@ fn threshold_core(
     let mut spread_ecb = [0i32; PSY_NPART_MAX];
     let mut idx_sum = [0i32; PSY_NPART_MAX];
     spread_energy(layout, spread_rows, parts, &mut spread_ecb, &mut idx_sum);
+    unsafe { std::hint::assert_unchecked(layout.npart as usize <= PSY_NPART_MAX) };
     for b in 0..layout.npart as usize {
-        let avg_mask = PSY_TAB[average_index(idx_sum[b], spread_inverse[b]) as usize]
-            .wrapping_add(PSY_LOG2_AVG_MASK_FACTOR);
+        let avg_idx = average_index(idx_sum[b], spread_inverse[b]) as usize;
+        unsafe { std::hint::assert_unchecked(avg_idx < PSY_TAB.len()) };
+        let avg_mask = PSY_TAB[avg_idx].wrapping_add(PSY_LOG2_AVG_MASK_FACTOR);
         let ecb = scale(spread_ecb[b], avg_mask);
         parts.ecb[b] = ecb;
         let mut thr = ecb;
@@ -849,6 +865,7 @@ fn ath_adjust(row: &PsyBitrateRow, weight: i32, ath: i32) -> i32 {
 }
 
 /// Per-partition M/S threshold correction.
+#[multiversion::multiversion(targets = "simd")]
 fn ms_correction_in(
     row: &PsyBitrateRow,
     mld: &[i32],
@@ -857,6 +874,9 @@ fn ms_correction_in(
     weight: i32,
     npart: usize,
 ) {
+    unsafe { std::hint::assert_unchecked(npart <= PSY_NPART_MAX) };
+    unsafe { std::hint::assert_unchecked(npart <= mld.len()) };
+    unsafe { std::hint::assert_unchecked(npart <= ath_part.len()) };
     for b in 0..npart {
         let tl = parts[0].thr[b];
         let tr = parts[1].thr[b];
@@ -885,6 +905,7 @@ fn ms_correction_in(
     }
 }
 
+#[multiversion::multiversion(targets = "simd")]
 fn band_sums_in(
     layout: &PsyLayout,
     band_part: &[i32],
@@ -892,11 +913,15 @@ fn band_sums_in(
     en: &mut [i32],
     thm: &mut [i32],
 ) {
+    unsafe { std::hint::assert_unchecked((layout.bands as usize) < band_part.len()) };
+    unsafe { std::hint::assert_unchecked(layout.bands as usize <= en.len()) };
     for sb in 0..layout.bands as usize {
         let first = band_part[sb] as usize;
+        unsafe { std::hint::assert_unchecked(first < parts.eb_raw.len()) };
         let mut energy = parts.eb_raw[first];
         let mut threshold = parts.thr[first];
         for b in first + 1..band_part[sb + 1] as usize {
+            unsafe { std::hint::assert_unchecked(b < parts.eb_raw.len()) };
             energy = energy.wrapping_add(parts.eb_raw[b]);
             threshold = log_add(threshold, parts.thr[b]);
         }
@@ -1522,6 +1547,7 @@ pub fn shine_psy_frame(config: &mut ShineGlobalConfig40) {
     }
 }
 
+#[multiversion::multiversion(targets = "simd")]
 fn frame_in(ctx: &mut PsyCtx<'_>) {
     let granules = ctx.mpeg.granules_per_frame as usize;
     let stereo = ctx.wave_channels == 2;
@@ -1864,6 +1890,7 @@ pub fn shine_psy_block_types(
     block_types_in(&mut ctx, stride_in, bufs)
 }
 
+#[multiversion::multiversion(targets = "simd")]
 fn block_types_in(ctx: &mut PsyCtx<'_>, stride: i32, bufs: &mut [&[i16]; MAX_CHANNELS]) -> i32 {
     let granules = ctx.mpeg.granules_per_frame as usize;
     let channels = ctx.wave_channels as usize;
@@ -1875,6 +1902,22 @@ fn block_types_in(ctx: &mut PsyCtx<'_>, stride: i32, bufs: &mut [&[i16]; MAX_CHA
         let dst = &mut ctx.model.input[ch][PSY_INPUT_HISTORY..PSY_INPUT_HISTORY + samples as usize];
         if stride == 1 {
             dst.copy_from_slice(&src[..samples as usize]);
+        } else if stride == 2 {
+            // Pairwise copy without the step_by iterator: full
+            // pairs first, then the odd tail element (stereo
+            // channel 1's source runs one element short).
+            let span = (2 * samples as usize).min(src.len());
+            let (pairs, rem) = src[..span].as_chunks::<2>();
+            let mut done = 0usize;
+            for (d, p) in dst.iter_mut().zip(pairs.iter()) {
+                *d = p[0];
+                done += 1;
+            }
+            if done < samples as usize {
+                if let Some(&last) = rem.first() {
+                    dst[done] = last;
+                }
+            }
         } else {
             for (d, s) in dst.iter_mut().zip(src.iter().step_by(stride as usize)) {
                 *d = *s;
@@ -2409,6 +2452,7 @@ fn quantize_band(ctx: &mut PsyCtx<'_>, ix: &mut [i32], sb: usize, step: i32) -> 
 
 /// Every band at its own step (q field). Returns the largest ix,
 /// above IX_MAX when a step is too small or below the exact range.
+#[multiversion::multiversion(targets = "simd")]
 fn quantize_granule_to(
     ctx: &mut PsyCtx<'_>,
     ix: &mut [i32],
@@ -2585,6 +2629,7 @@ fn line_error(xrabs: i32, ix: i32, d: &Dequantiser) -> u64 {
 }
 
 /// The noise of band sb quantised at a step, log2 in the energy unit.
+#[multiversion::multiversion(targets = "simd")]
 fn measure_noise(
     bands: &PsyBands,
     xrabs: &[i32; GRANULE_SIZE],
@@ -2595,6 +2640,8 @@ fn measure_noise(
     let d = dequantiser(step);
     let first = bands.edge[sb];
     let lines = bands.edge[sb + 1] - first;
+    unsafe { std::hint::assert_unchecked(sb + 1 < bands.edge.len()) };
+    unsafe { std::hint::assert_unchecked(first as usize + lines as usize <= ix.len()) };
     let band_xrabs = &xrabs[first as usize..];
     let band_ix = &ix[first as usize..first as usize + lines as usize];
     let mut peak: u64 = 0;
@@ -2917,6 +2964,7 @@ fn under_at(
 
 /// The noise allocation of the model (C `shine_psy_allocate`).
 /// Returns the granule's part2+part3 length.
+#[multiversion::multiversion(targets = "simd")]
 pub fn shine_psy_allocate(
     ctx: &mut PsyCtx<'_>,
     ix: &mut [i32],

@@ -184,6 +184,7 @@ fn absolute_values(xr: &[i32], xrabs: &mut [i32; GRANULE_SIZE]) -> i32 {
 
 /// The quantizer iteration over the frame's granules (C
 /// `shine_iteration_loop`).
+#[multiversion::multiversion(targets = "simd")]
 pub fn shine_iteration_loop(config: &mut ShineGlobalConfig40) {
     let granules = config.mpeg.granules_per_frame;
     let channels = config.wave.channels;
@@ -423,6 +424,7 @@ pub fn shine_quantize_initialise(config: &mut ShineGlobalConfig40) {
 /// Quantizes lines begin..end - 1, all below
 /// threshold[QUANT_DIRECT_LEVELS]: each line is the number of
 /// thresholds it reaches. Returns the largest (C `quantize_direct`).
+#[multiversion::multiversion(targets = "simd")]
 fn quantize_direct(
     ix: &mut [i32],
     begin: i32,
@@ -432,6 +434,8 @@ fn quantize_direct(
     xrabs: &[i32; GRANULE_SIZE],
 ) -> i32 {
     let slice = ix;
+    unsafe { std::hint::assert_unchecked(end as usize <= slice.len()) };
+    unsafe { std::hint::assert_unchecked(end as usize <= GRANULE_SIZE) };
     let mut max = 0i32;
     while (max as usize) < QUANT_DIRECT_LEVELS && peak >= threshold[max as usize] {
         max += 1;
@@ -462,6 +466,7 @@ fn scaled_index(xrabs: i32, scalei: i32) -> i32 {
 /// Quantizes lines begin..end - 1 with one step size, whose largest
 /// coefficient is xrmax. Returns the largest ix, above 8192 when
 /// the step is too small (C `quantize_range`).
+#[multiversion::multiversion(targets = "simd")]
 fn quantize_range(
     ix: &mut [i32],
     begin: i32,
@@ -485,12 +490,15 @@ fn quantize_range(
     // Whether every line is below the table split of exact_index.
     let xq_max = (xrmax as i64 * scalei as i64 + (1i64 << 23)) >> 24;
     let slice = ix;
+    unsafe { std::hint::assert_unchecked(end as usize <= slice.len()) };
     if ((xq_max + 128) >> 8) < QUANT_SPLIT_LINES as i64 {
         for i in begin..end {
             let x_q8 = (l3loop.xrabs[i as usize] as i64 * scalei as i64 + (1i64 << 23)) >> 24;
-            let ln = ((x_q8 + 128) >> 8) as i32;
-            slice[i as usize] = SHINE_QUANT_BASE[ln as usize] as i32
-                + (x_q8 >= SHINE_QUANT_SPLIT[ln as usize] as i64) as i32;
+            let ln = ((x_q8 + 128) >> 8) as usize;
+            unsafe { std::hint::assert_unchecked(ln < SHINE_QUANT_BASE.len()) };
+            unsafe { std::hint::assert_unchecked(ln < SHINE_QUANT_SPLIT.len()) };
+            slice[i as usize] =
+                SHINE_QUANT_BASE[ln] as i32 + (x_q8 >= SHINE_QUANT_SPLIT[ln] as i64) as i32;
         }
         return scaled_index(xrmax, scalei);
     }
@@ -609,15 +617,43 @@ fn count1_region(ix: &mut [i32], end_in: i32, gi: &mut GrInfo) -> i32 {
     let mut i = nonzero_end(slice, end_in);
     let mut count1 = 0u32;
     let mut sums: u32 = 0;
-    for q in slice[..i as usize].rchunks_exact(4) {
-        let (q0, q1, q2, q3) = (q[0], q[1], q[2], q[3]);
+    // EXPERIMENT unroll: two quads per step, rear quad tested
+    // first exactly as the scalar walk did; independent
+    // accumulators (wrapping addition is associative).
+    let mut sums_hi: u32 = 0;
+    let mut broke = false;
+    for c in slice[..i as usize].rchunks_exact(8) {
+        let (l0, l1, l2, l3) = (c[4], c[5], c[6], c[7]);
+        if (l0 | l1 | l2 | l3) > 1 {
+            broke = true;
+            break;
+        }
+        sums_hi =
+            sums_hi.wrapping_add(COUNT1_COST[(l0 + (l1 << 1) + (l2 << 2) + (l3 << 3)) as usize]);
+        i -= 4;
+        count1 += 1;
+        let (q0, q1, q2, q3) = (c[0], c[1], c[2], c[3]);
         if (q0 | q1 | q2 | q3) > 1 {
+            broke = true;
             break;
         }
         sums = sums.wrapping_add(COUNT1_COST[(q0 + (q1 << 1) + (q2 << 2) + (q3 << 3)) as usize]);
         i -= 4;
         count1 += 1;
     }
+    if !broke {
+        for q in slice[..i as usize].rchunks_exact(4) {
+            let (q0, q1, q2, q3) = (q[0], q[1], q[2], q[3]);
+            if (q0 | q1 | q2 | q3) > 1 {
+                break;
+            }
+            sums =
+                sums.wrapping_add(COUNT1_COST[(q0 + (q1 << 1) + (q2 << 2) + (q3 << 3)) as usize]);
+            i -= 4;
+            count1 += 1;
+        }
+    }
+    sums = sums.wrapping_add(sums_hi);
     let sum0 = (sums & 0xffff) as i32;
     let sum1 = (sums >> 16) as i32;
     gi.count1 = count1;
@@ -819,6 +855,7 @@ fn choose_escape_table(ix: &[i32], begin: u32, end: u32, max: u32, bits: &mut i3
 
 /// The cheapest table that codes [begin, end), the lowest one on
 /// a tie (C `new_choose_table`).
+#[multiversion::multiversion(targets = "simd")]
 pub fn new_choose_table(
     ix_ptr: &mut [i32],
     begin: u32,
@@ -845,16 +882,79 @@ pub fn new_choose_table(
     let stride = choice.stride as usize;
     let mut sums = [0u64; 2];
     let mut i = begin;
+    unsafe { std::hint::assert_unchecked(end as usize <= ix.len()) };
     if choice.count <= 4 {
+        // EXPERIMENT unroll: 4 independent accumulators clear the
+        // dependent add chain (wrapping addition is associative).
+        let mut acc = [0u64; 4];
+        while i + 8 <= end {
+            let g0 = ix[i as usize] as usize * stride + ix[(i + 1) as usize] as usize;
+            let g1 = ix[(i + 2) as usize] as usize * stride + ix[(i + 3) as usize] as usize;
+            let g2 = ix[(i + 4) as usize] as usize * stride + ix[(i + 5) as usize] as usize;
+            let g3 = ix[(i + 6) as usize] as usize * stride + ix[(i + 7) as usize] as usize;
+            unsafe {
+                std::hint::assert_unchecked(g0 < cost.len());
+                std::hint::assert_unchecked(g1 < cost.len());
+                std::hint::assert_unchecked(g2 < cost.len());
+                std::hint::assert_unchecked(g3 < cost.len());
+            }
+            acc[0] = acc[0].wrapping_add(cost[g0]);
+            acc[1] = acc[1].wrapping_add(cost[g1]);
+            acc[2] = acc[2].wrapping_add(cost[g2]);
+            acc[3] = acc[3].wrapping_add(cost[g3]);
+            i += 8;
+        }
+        sums[0] = sums[0].wrapping_add(
+            acc[0]
+                .wrapping_add(acc[1])
+                .wrapping_add(acc[2])
+                .wrapping_add(acc[3]),
+        );
         while i < end {
-            sums[0] = sums[0].wrapping_add(
-                cost[ix[i as usize] as usize * stride + ix[(i + 1) as usize] as usize],
-            );
+            let g = ix[i as usize] as usize * stride + ix[(i + 1) as usize] as usize;
+            unsafe { std::hint::assert_unchecked(g < cost.len()) };
+            sums[0] = sums[0].wrapping_add(cost[g]);
             i += 2;
         }
     } else {
+        let mut acc0 = [0u64; 4];
+        let mut acc1 = [0u64; 4];
+        while i + 8 <= end {
+            let j0 = 2 * (ix[i as usize] as usize * stride + ix[(i + 1) as usize] as usize);
+            let j1 = 2 * (ix[(i + 2) as usize] as usize * stride + ix[(i + 3) as usize] as usize);
+            let j2 = 2 * (ix[(i + 4) as usize] as usize * stride + ix[(i + 5) as usize] as usize);
+            let j3 = 2 * (ix[(i + 6) as usize] as usize * stride + ix[(i + 7) as usize] as usize);
+            unsafe {
+                std::hint::assert_unchecked(j0 + 1 < cost.len());
+                std::hint::assert_unchecked(j1 + 1 < cost.len());
+                std::hint::assert_unchecked(j2 + 1 < cost.len());
+                std::hint::assert_unchecked(j3 + 1 < cost.len());
+            }
+            acc0[0] = acc0[0].wrapping_add(cost[j0]);
+            acc1[0] = acc1[0].wrapping_add(cost[j0 + 1]);
+            acc0[1] = acc0[1].wrapping_add(cost[j1]);
+            acc1[1] = acc1[1].wrapping_add(cost[j1 + 1]);
+            acc0[2] = acc0[2].wrapping_add(cost[j2]);
+            acc1[2] = acc1[2].wrapping_add(cost[j2 + 1]);
+            acc0[3] = acc0[3].wrapping_add(cost[j3]);
+            acc1[3] = acc1[3].wrapping_add(cost[j3 + 1]);
+            i += 8;
+        }
+        sums[0] = sums[0].wrapping_add(
+            acc0[0]
+                .wrapping_add(acc0[1])
+                .wrapping_add(acc0[2])
+                .wrapping_add(acc0[3]),
+        );
+        sums[1] = sums[1].wrapping_add(
+            acc1[0]
+                .wrapping_add(acc1[1])
+                .wrapping_add(acc1[2])
+                .wrapping_add(acc1[3]),
+        );
         while i < end {
             let idx = 2 * (ix[i as usize] as usize * stride + ix[(i + 1) as usize] as usize);
+            unsafe { std::hint::assert_unchecked(idx + 1 < cost.len()) };
             sums[0] = sums[0].wrapping_add(cost[idx]);
             sums[1] = sums[1].wrapping_add(cost[idx + 1]);
             i += 2;
@@ -960,6 +1060,7 @@ pub fn shine_quantize_band(
 /// Huffman bits of ix up to `limit`, choosing code tables (C
 /// `shine_count_bits_up_to`).
 #[allow(clippy::too_many_arguments)] // field refs replace the one config
+#[multiversion::multiversion(targets = "simd")]
 pub fn shine_count_bits_up_to(
     ix: &mut [i32],
     end: i32,
@@ -1044,13 +1145,9 @@ fn add_class_bits(ix: &[i32], begin: i32, end: i32, class: i32, sum: &mut ShineR
     // last element with ix[end], exactly as the index loop did.
     let pairs = &ix[begin as usize..end as usize];
     let tail = (pairs.len() % 2 == 1).then(|| (pairs[pairs.len() - 1], ix[end as usize]));
-    let pair_list = pairs
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|p| (p[0], p[1]))
-        .chain(tail);
+    let pair_chunks = pairs.as_chunks::<2>().0;
     if class == ESCAPE_CLASS {
+        let pair_list = pair_chunks.iter().map(|p| (p[0], p[1])).chain(tail);
         for (x0, y0) in pair_list {
             let (mut x, mut y) = (x0 as u32, y0 as u32);
             if x > 14 {
@@ -1061,16 +1158,91 @@ fn add_class_bits(ix: &[i32], begin: i32, end: i32, class: i32, sum: &mut ShineR
                 y = 15;
                 sum.escapes += 1;
             }
-            sum.codes[0] =
-                sum.codes[0].wrapping_add(SHINE_HUFFMAN_ESCAPE_COST[(16 * x + y) as usize] as u64);
+            let eidx = (16 * x + y) as usize;
+            unsafe { std::hint::assert_unchecked(eidx < SHINE_HUFFMAN_ESCAPE_COST.len()) };
+            sum.codes[0] = sum.codes[0].wrapping_add(SHINE_HUFFMAN_ESCAPE_COST[eidx] as u64);
         }
     } else if choice.count <= 4 {
-        for (x, y) in pair_list {
-            sum.codes[0] = sum.codes[0].wrapping_add(cost[x as usize * stride + y as usize]);
+        // EXPERIMENT unroll x4 pairs, independent accumulators.
+        let mut acc = [0u64; 4];
+        let (chunks, rem) = pair_chunks.as_chunks::<4>();
+        for c in chunks {
+            let g0 = c[0][0] as usize * stride + c[0][1] as usize;
+            let g1 = c[1][0] as usize * stride + c[1][1] as usize;
+            let g2 = c[2][0] as usize * stride + c[2][1] as usize;
+            let g3 = c[3][0] as usize * stride + c[3][1] as usize;
+            unsafe {
+                std::hint::assert_unchecked(g0 < cost.len());
+                std::hint::assert_unchecked(g1 < cost.len());
+                std::hint::assert_unchecked(g2 < cost.len());
+                std::hint::assert_unchecked(g3 < cost.len());
+            }
+            acc[0] = acc[0].wrapping_add(cost[g0]);
+            acc[1] = acc[1].wrapping_add(cost[g1]);
+            acc[2] = acc[2].wrapping_add(cost[g2]);
+            acc[3] = acc[3].wrapping_add(cost[g3]);
+        }
+        sum.codes[0] = sum.codes[0].wrapping_add(
+            acc[0]
+                .wrapping_add(acc[1])
+                .wrapping_add(acc[2])
+                .wrapping_add(acc[3]),
+        );
+        for p in rem {
+            let g = p[0] as usize * stride + p[1] as usize;
+            unsafe { std::hint::assert_unchecked(g < cost.len()) };
+            sum.codes[0] = sum.codes[0].wrapping_add(cost[g]);
+        }
+        if let Some((x, y)) = tail {
+            let g = x as usize * stride + y as usize;
+            unsafe { std::hint::assert_unchecked(g < cost.len()) };
+            sum.codes[0] = sum.codes[0].wrapping_add(cost[g]);
         }
     } else {
-        for (x, y) in pair_list {
+        let mut acc0 = [0u64; 4];
+        let mut acc1 = [0u64; 4];
+        let (chunks, rem) = pair_chunks.as_chunks::<4>();
+        for c in chunks {
+            let j0 = 2 * (c[0][0] as usize * stride + c[0][1] as usize);
+            let j1 = 2 * (c[1][0] as usize * stride + c[1][1] as usize);
+            let j2 = 2 * (c[2][0] as usize * stride + c[2][1] as usize);
+            let j3 = 2 * (c[3][0] as usize * stride + c[3][1] as usize);
+            unsafe {
+                std::hint::assert_unchecked(j0 + 1 < cost.len());
+                std::hint::assert_unchecked(j1 + 1 < cost.len());
+                std::hint::assert_unchecked(j2 + 1 < cost.len());
+                std::hint::assert_unchecked(j3 + 1 < cost.len());
+            }
+            acc0[0] = acc0[0].wrapping_add(cost[j0]);
+            acc1[0] = acc1[0].wrapping_add(cost[j0 + 1]);
+            acc0[1] = acc0[1].wrapping_add(cost[j1]);
+            acc1[1] = acc1[1].wrapping_add(cost[j1 + 1]);
+            acc0[2] = acc0[2].wrapping_add(cost[j2]);
+            acc1[2] = acc1[2].wrapping_add(cost[j2 + 1]);
+            acc0[3] = acc0[3].wrapping_add(cost[j3]);
+            acc1[3] = acc1[3].wrapping_add(cost[j3 + 1]);
+        }
+        sum.codes[0] = sum.codes[0].wrapping_add(
+            acc0[0]
+                .wrapping_add(acc0[1])
+                .wrapping_add(acc0[2])
+                .wrapping_add(acc0[3]),
+        );
+        sum.codes[1] = sum.codes[1].wrapping_add(
+            acc1[0]
+                .wrapping_add(acc1[1])
+                .wrapping_add(acc1[2])
+                .wrapping_add(acc1[3]),
+        );
+        for p in rem {
+            let idx = 2 * (p[0] as usize * stride + p[1] as usize);
+            unsafe { std::hint::assert_unchecked(idx + 1 < cost.len()) };
+            sum.codes[0] = sum.codes[0].wrapping_add(cost[idx]);
+            sum.codes[1] = sum.codes[1].wrapping_add(cost[idx + 1]);
+        }
+        if let Some((x, y)) = tail {
             let idx = 2 * (x as usize * stride + y as usize);
+            unsafe { std::hint::assert_unchecked(idx + 1 < cost.len()) };
             sum.codes[0] = sum.codes[0].wrapping_add(cost[idx]);
             sum.codes[1] = sum.codes[1].wrapping_add(cost[idx + 1]);
         }
@@ -1178,6 +1350,11 @@ fn region_table(
     bits: &mut i32,
 ) -> i32 {
     let class = class_of(classes, max);
+    unsafe {
+        std::hint::assert_unchecked(
+            (0..17).contains(&class) && (0..23).contains(&first) && (0..23).contains(&last),
+        )
+    };
     *bits = 0;
     if max == 0 {
         return 0;
@@ -1210,6 +1387,7 @@ fn cheapest_split(
     count0_out: &mut u32,
     count1_out: &mut u32,
 ) -> RegionSplit {
+    unsafe { std::hint::assert_unchecked(bands <= 22) };
     let mut head_bits = [0i32; 23];
     let mut head_table = [0i32; 23];
     let mut tail_bits = [0i32; 23];
