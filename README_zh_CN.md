@@ -19,7 +19,7 @@
 - 🔄 **重采样** - 以低于输入的采样率编码（`-r`、`shine_initialise_at`）
 - 🚀 **AVX2 内核** - 运行时检测，支持时默认启用（`SHINE_KERNELS` / `kernels` 可选，plain 回退）
 - 🎵 **完整的 MP3 Layer III 支持** - 实现完整的 MP3 编码流水线
-- ⚡ **卓越性能** - 各指令集档位均快于 gcc 版 Shine C（1.07–1.23 倍），x86-64-v3 档位与 clang 持平；详见[「性能和兼容性」](#性能和兼容性)
+- ⚡ **卓越性能** - 各指令集档位均快于 gcc 版 Shine C（1.17–1.28 倍），与 clang 版大致持平（0.95–1.11 倍，因档位而异）；详见[「性能和兼容性」](#性能和兼容性)
 - 🔧 **灵活配置** - 支持多种采样率、比特率和声道模式
 - 📊 **标准兼容** - 符合 ISO/IEC 11172-3 标准
 - 🧪 **全面测试** - 包含单元测试、集成测试和与 Shine 的对比验证
@@ -186,22 +186,22 @@ cargo run --release input.wav output.mp3 --verbose
 
 ### 🚀 性能优势
 
-30 秒音乐（44.1 kHz / 128 kbps / 立体声，质量 1），Ryzen 9 5950X 虚拟机，交错重复取中位。纯编码耗时，不含文件读写。各行输出与 Shine C 逐字节一致。
+30 秒音乐（44.1 kHz / 128 kbps / 立体声，质量 1），Ryzen 9 5950X 虚拟机，交错 task-clock 重复取中位（会话波动 ±3%）。纯编码耗时，不含文件读写。各行输出与 Shine C 逐字节一致。
 
 复现：`SHINE_REF=ref/shine40 bash scripts/bench/build_and_run.sh`
 
 | 指令集档位 | Rust | Shine C (gcc) | Shine C (clang) | Rust 对 gcc | Rust 对 clang |
 |---|---|---|---|---|---|
-| generic（SSE2 基线） | 0.208 s | 0.223 s | 0.191 s | 1.07x | 0.92x |
-| x86-64-v3 | 0.188 s | 0.226 s | 0.188 s | 1.20x | 1.00x |
-| native | 0.183 s | 0.225 s | 0.172 s | 1.23x | 0.94x |
+| generic（SSE2 基线） | 0.241 s | 0.308 s | 0.267 s | 1.28x | 1.11x |
+| x86-64-v3 | 0.255 s | 0.303 s | 0.257 s | 1.19x | 1.01x |
+| native | 0.240 s | 0.281 s | 0.227 s | 1.17x | 0.95x |
 
 比值为同档位速度比（>1 = Rust 更快）。已验证两边 v3 二进制零 AVX-512 指令。
 
 说明：
 
-- 本地构建默认 `target-cpu=native`（`.cargo/config.toml`），CI 用 generic 基线。升 v3 的实测速度和 native 差不多。
-- 和 clang 的差距在 generic/native 档约 4–8%，集中在查表循环（`count1_region`、`new_choose_table`）。
+- 本地构建默认 `target-cpu=native`（`.cargo/config.toml`），CI 用 generic 基线。v3 与 native 的实测速度在噪声内相同。
+- generic 档的提升来自 psy/l3loop 循环的 multiversion 克隆、查表循环的边界提示，以及 fearless_simd 的 MDCT/attack 内核；filter 保留手写 AVX2（实测更快）。
 
 
 #### 要点
