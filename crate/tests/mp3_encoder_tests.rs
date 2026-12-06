@@ -403,7 +403,13 @@ mod integration_tests {
         let frames = encoder
             .encode_separate_channels(&mono_channel, None)
             .unwrap();
-        assert!(!frames.is_empty(), "Should produce encoded frames");
+        // The 4.0 psychoacoustic lookahead delays output by a
+        // frame, so the tail may only appear at finish().
+        let tail = encoder.finish().unwrap();
+        assert!(
+            !frames.is_empty() || !tail.is_empty(),
+            "Should produce encoded frames"
+        );
     }
 
     #[test]
