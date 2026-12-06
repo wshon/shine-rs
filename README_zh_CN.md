@@ -4,7 +4,7 @@
 
 一个基于 Shine 库的纯 Rust MP3 编码器实现。该项目严格遵循 Shine C 语言参考实现，提供完整的 MP3 Layer III 编码功能，支持各种采样率、比特率和声道配置。
 
-自 0.2.0 起主要实现为 **Shine 4.0**（`toots/shine` 4.0.0）的完整移植，与 C 参考逐字节一致：默认 quality 1 启用心理声学模型（掩蔽阈值、噪声分配、bit reservoir、瞬态短块、逐帧 mid/side、低通），quality 0 为快速无模型路径；包含输入采样率转换（`shine_initialise_at`）与 Info 帧。旧版模块仍可在原模块路径下使用。
+自 0.2.0 起主要实现为 **Shine 4.0**（`toots/shine` 4.0.0）的完整移植，与 C 参考逐字节一致：默认 quality 1 启用心理声学模型（掩蔽阈值、噪声分配、bit reservoir、瞬态短块、逐帧 mid/side、低通），quality 0 为快速无模型路径；包含输入采样率转换（`shine_initialise_at`）与 Info 帧。旧版模块仍可在原模块路径下使用。从 0.1.x 升级见[更新日志](crate/CHANGELOG.md)的 *Migrating from 0.1.x* 一节。
 
 **项目地址**: https://github.com/wshon/shine-rs
 

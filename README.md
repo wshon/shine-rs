@@ -4,7 +4,7 @@
 
 A pure Rust MP3 encoder implementation based on the Shine library. This project strictly follows the Shine C reference implementation, providing complete MP3 Layer III encoding with support for various sample rates, bitrates, and channel configurations.
 
-Since 0.2.0 the primary implementation is a full port of **Shine 4.0** (`toots/shine` 4.0.0), byte-identical to the C reference: the default quality 1 enables the psychoacoustic model (masking thresholds, noise allocation, bit reservoir, transient short blocks, per-frame mid/side, lowpass), quality 0 is the fast no-model path. Input-rate resampling (`shine_initialise_at`) and the Info frame are included. The pre-4.0 modules remain available under their module paths.
+Since 0.2.0 the primary implementation is a full port of **Shine 4.0** (`toots/shine` 4.0.0), byte-identical to the C reference: the default quality 1 enables the psychoacoustic model (masking thresholds, noise allocation, bit reservoir, transient short blocks, per-frame mid/side, lowpass), quality 0 is the fast no-model path. Input-rate resampling (`shine_initialise_at`) and the Info frame are included. The pre-4.0 modules remain available under their module paths. Upgrading from 0.1.x: see *Migrating from 0.1.x* in the [changelog](crate/CHANGELOG.md).
 
 **Repository**: https://github.com/wshon/shine-rs
 

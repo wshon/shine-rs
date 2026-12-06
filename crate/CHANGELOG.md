@@ -36,13 +36,36 @@ available under their module paths for compatibility.
 ### Changed
 
 - **Breaking:** crate-root re-exports and `Mp3Encoder` now run on
-  the 4.0 stack. Low-level encoding is method-based on
-  `ShineEncoder40`; `Mp3Encoder::shine_config()` is replaced by
-  `shine_encoder()`. `ShineMpeg` fields are `bitrate`/`emphasis`
-  plus `quality`.
+  the 4.0 stack. See *Migrating from 0.1.x* below for the concrete
+  name/signature mapping. The high-level `Mp3Encoder` encoding
+  calls are unchanged, but default output bytes differ (4.0
+  quality-1 path; use `quality(0)` for the no-model path).
+  `ShineMpeg` fields are `bitrate`/`emphasis` plus `quality`.
 - CLI: `-Q`, `-r`, `-T`, `-s` flags added; default output now
   carries an Info frame; `-m` downmixes like shineenc.
 - Validation reference outputs regenerated with the 4.0 encoder.
+
+### Migrating from 0.1.x
+
+Most users only touch the high-level API, which is unchanged:
+`Mp3EncoderConfig` builders and `encode_interleaved` /
+`encode_separate_channels` keep their signatures, plus new
+`quality()` / `kernels()` builders. The one renamed accessor is
+`Mp3Encoder::shine_config()` → `shine_encoder()`.
+
+Low-level (C-style) changes:
+
+| 0.1.x | 0.2.0 |
+|---|---|
+| root `ShineGlobalConfig` | `ShineGlobalConfig40` (`types40`), private inside `ShineEncoder40` |
+| root free fns `shine_close` / `shine_flush` / `shine_encode_buffer_interleaved` | methods on `ShineEncoder40` |
+| `quantization::part2_length(gr, ch, &mut ShineGlobalConfig)` | `part2_length(gr, ch, &ShineSideInfo)` |
+| `quantization::quantize(ix, stepsize, &mut ShineGlobalConfig)` | `quantize(ix, stepsize, &mut L3Loop)` |
+| `types::L3Loop.xr` field | removed |
+
+The pre-4.0 modules (`encoder`, `types`, `quantization`, …)
+remain public under their module paths if you need the old
+encoder itself.
 
 ## [0.1.6] - 2026-11-24
 
