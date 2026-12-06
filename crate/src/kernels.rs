@@ -409,6 +409,8 @@ pub fn line_energies(
 pub const KERNELS_PLAIN: i32 = 0;
 /// The AVX2 kernel set (C `shine_kernels_avx2`), where available.
 pub const KERNELS_AVX2: i32 = 1;
+/// The fearless_simd MDCT on top of the AVX2 set (prototype).
+pub const KERNELS_FEARLESS: i32 = 2;
 
 /// Whether the running processor supports the AVX2 kernel set.
 pub fn kernels_avx2_supported() -> bool {
@@ -435,6 +437,13 @@ pub fn shine_kernels_select(requested: Option<&str>) -> Option<i32> {
         .filter(|name| !name.is_empty());
     match forced.as_deref() {
         Some("plain") => Some(KERNELS_PLAIN),
+        Some("fearless") => {
+            if kernels_avx2_supported() {
+                Some(KERNELS_FEARLESS)
+            } else {
+                None
+            }
+        }
         Some("avx2") => {
             if kernels_avx2_supported() {
                 Some(KERNELS_AVX2)
@@ -457,6 +466,7 @@ pub fn shine_kernels_select(requested: Option<&str>) -> Option<i32> {
 pub fn shine_kernels_name(set: i32) -> &'static str {
     match set {
         KERNELS_AVX2 => "avx2",
+        KERNELS_FEARLESS => "fearless",
         _ => "plain",
     }
 }
@@ -464,7 +474,7 @@ pub fn shine_kernels_name(set: i32) -> &'static str {
 /// Analysis filter over a granule, on the selected kernel set.
 pub fn filter_dispatch(set: i32, x: &[i32], s: &mut [[i32; 32]; 18]) {
     #[cfg(target_arch = "x86_64")]
-    if set == KERNELS_AVX2 {
+    if set == KERNELS_AVX2 || set == KERNELS_FEARLESS {
         crate::kernels_avx2::filter_avx2(x, s);
         return;
     }
@@ -481,6 +491,11 @@ pub fn mdct_dispatch(
     short_out: Option<&mut [[i32; 192]; 3]>,
 ) {
     #[cfg(target_arch = "x86_64")]
+    if set == KERNELS_FEARLESS {
+        crate::kernels_fearless::mdct_fearless(previous, current, window, long_out, short_out);
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
     if set == KERNELS_AVX2 {
         crate::kernels_avx2::mdct_avx2(previous, current, window, long_out, short_out);
         return;
@@ -492,7 +507,7 @@ pub fn mdct_dispatch(
 /// selected kernel set.
 pub fn ix_max_nonzero_dispatch(set: i32, ix: &[i32], nonzero: &mut i32) -> u32 {
     #[cfg(target_arch = "x86_64")]
-    if set == KERNELS_AVX2 {
+    if set == KERNELS_AVX2 || set == KERNELS_FEARLESS {
         return crate::kernels_avx2::ix_max_nonzero_avx2(ix, nonzero);
     }
     ix_max_nonzero(ix, nonzero)
@@ -507,6 +522,11 @@ pub fn attack_peaks_dispatch(
     h: &mut [i64; 576],
     peaks: &mut [i64; 9],
 ) {
+    #[cfg(target_arch = "x86_64")]
+    if set == KERNELS_FEARLESS {
+        crate::kernels_fearless::attack_peaks_fearless(input, taps, h, peaks);
+        return;
+    }
     #[cfg(target_arch = "x86_64")]
     if set == KERNELS_AVX2 {
         crate::kernels_avx2::attack_peaks_avx2(input, taps, h, peaks);
@@ -526,7 +546,7 @@ pub fn line_energies_dispatch(
     energy_t: &mut [u64],
 ) {
     #[cfg(target_arch = "x86_64")]
-    if set == KERNELS_AVX2 {
+    if set == KERNELS_AVX2 || set == KERNELS_FEARLESS {
         crate::kernels_avx2::line_energies_avx2(
             magnitude, shift, shift_t, rescale, energy, energy_t,
         );

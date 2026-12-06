@@ -19,6 +19,7 @@ pub mod info40;
 pub mod kernels;
 #[cfg(target_arch = "x86_64")]
 pub mod kernels_avx2;
+pub mod kernels_fearless;
 pub mod l3bitstream40;
 pub mod l3loop40;
 pub mod mdct;
