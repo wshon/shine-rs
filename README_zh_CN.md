@@ -104,15 +104,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ```
 shine-rs/
-├── 📁 crate/src/                # 库代码：Shine 4.0 编码器（encoder40.rs、psy.rs、
-│                                # l3loop40.rs、mdct40.rs、subband40.rs 等），旧版模块
-│                                # 仍保留在原模块路径下
-├── 📁 src/                      # 命令行工具
-├── 📁 tests/                    # 集成与验证测试
-├── 📁 ref/shine40/              # Shine 4.0 C 参考（当前对照基准）
-├── 📁 ref/shine/                # 4.0 之前的 C 参考
-├── 📁 docs/                     # 发布指南
-└── 📁 scripts/                  # 基准与 oracle 构建脚本
+├── crate/
+│   ├── src/                # 库代码：Shine 4.0 编码器，旧版模块仍在原路径
+│   └── tests/              # crate 测试套件（比特流、MDCT、子带、边界等）
+├── src/                    # 命令行工具（shine-rs-cli）
+├── tests/                  # 工作区集成测试（金文件验证、C 对比等）
+├── testing/                # 遗留测试夹具
+├── ref/shine40/            # Shine 4.0 C 参考子模块（当前对照基准）
+├── ref/shine/              # 4.0 之前的 C 参考子模块
+├── docs/                   # 发布指南
+├── scripts/                # 基准与 oracle 辅助脚本（bench/、oracle40/）
+└── .github/workflows/      # CI（ci.yml、pr-checks.yml）
 ```
 
 ### 核心算法流程

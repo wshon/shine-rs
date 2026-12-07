@@ -104,15 +104,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ```
 shine-rs/
-├── 📁 crate/src/                # Library: Shine 4.0 encoder (encoder40.rs, psy.rs,
-│                                # l3loop40.rs, mdct40.rs, subband40.rs, ...) plus the
-│                                # pre-4.0 modules under their original paths
-├── 📁 src/                      # CLI tool
-├── 📁 tests/                    # Integration and validation tests
-├── 📁 ref/shine40/              # Shine 4.0 C reference (current oracle)
-├── 📁 ref/shine/                # Pre-4.0 C reference
-├── 📁 docs/                     # Publishing guide
-└── 📁 scripts/                  # Benchmark and oracle helpers
+├── crate/
+│   ├── src/                # Library: Shine 4.0 encoder, pre-4.0 modules in place
+│   └── tests/              # Crate test suite (bitstream, MDCT, subband, boundaries, ...)
+├── src/                    # CLI tool (shine-rs-cli)
+├── tests/                  # Workspace integration tests (golden validation, C comparison, ...)
+├── testing/                # Legacy test fixtures
+├── ref/shine40/            # Shine 4.0 C reference submodule (current oracle)
+├── ref/shine/              # Pre-4.0 C reference submodule
+├── docs/                   # Publishing guide
+├── scripts/                # Benchmark and oracle helpers (bench/, oracle40/)
+└── .github/workflows/      # CI (ci.yml, pr-checks.yml)
 ```
 
 ### Encoding Pipeline
