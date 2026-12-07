@@ -2620,6 +2620,9 @@ fn dequantiser(step: i32) -> Dequantiser {
 
 #[inline(always)]
 fn line_error(xrabs: i32, ix: i32, d: &Dequantiser) -> u64 {
+    // ix on the psy step paths is a quantizer output bounded by
+    // PSY_IX_MAX (8192), exactly what the C psy_pow43 table size assumes.
+    unsafe { std::hint::assert_unchecked(ix >= 0 && ix <= 8192) };
     let product = PSY_POW43[ix as usize] as u64 * d.quarter;
     let difference = xrabs as i64 - (((product.wrapping_add(d.half) >> d.right) << d.left) as i64);
     (if difference < 0 {
