@@ -19,7 +19,7 @@ Since 0.2.0 the primary implementation is a full port of **Shine 4.0** (`toots/s
 - 🔄 **Resampling** — encode at a lower rate than the input (`-r`, `shine_initialise_at`)
 - 🚀 **AVX2 kernels** — runtime-detected SIMD set, on by default where supported (`SHINE_KERNELS` / `kernels` to select; plain fallback)
 - 🎵 **Full MP3 Layer III** — complete encoding pipeline
-- ⚡ **Great performance** — beats gcc-built Shine C at every ISA level (1.24–1.28x) and roughly matches clang-built C (0.98–1.09x by level); see [Performance](#performance-and-compatibility)
+- ⚡ **Great performance** — beats gcc-built Shine C at every ISA level (1.27–1.33x) and roughly matches clang-built C (1.04–1.18x by level); see [Performance](#performance-and-compatibility)
 - 🔧 **Flexible** — multiple sample rates, bitrates, and channel modes
 - 📊 **Standard-compliant** — ISO/IEC 11172-3
 - 🧪 **Well-tested** — unit tests, integration tests, and reference validation
@@ -190,15 +190,15 @@ cargo run --release input.wav output.mp3 --verbose
 
 ### 🚀 Performance
 
-30 s music (44.1 kHz / 128 kbps / stereo, quality 1), Ryzen 9 5950X VM, two interleaved task-clock sessions, medians averaged (±3% session variance). Pure encode time, no file I/O. Output is byte-identical to Shine C in every row.
+30 s music (44.1 kHz / 128 kbps / stereo, quality 1), Ryzen 9 5950X VM, three interleaved task-clock sessions, medians averaged (±3% session variance). Pure encode time, no file I/O. Output is byte-identical to Shine C in every row.
 
 Reproduce: `SHINE_REF=ref/shine40 bash scripts/bench/build_and_run.sh`
 
 | ISA level | Rust | Shine C (gcc) | Shine C (clang) | Rust vs gcc | Rust vs clang |
 |---|---|---|---|---|---|
-| generic (portable build, runtime dispatch) | 0.202 s | 0.249 s | 0.209 s | 1.24x | 1.04x |
-| x86-64-v3 | 0.191 s | 0.240 s | 0.208 s | 1.26x | 1.09x |
-| native | 0.188 s | 0.242 s | 0.185 s | 1.28x | 0.98x |
+| generic (portable build, runtime dispatch) | 0.237 s | 0.301 s | 0.246 s | 1.27x | 1.04x |
+| x86-64-v3 | 0.211 s | 0.281 s | 0.249 s | 1.33x | 1.18x |
+| native | 0.214 s | 0.274 s | 0.222 s | 1.28x | 1.04x |
 
 Ratios are speed ratios at the same ISA level (>1 = Rust faster). Verified zero AVX-512 instructions in the v3 binaries of either side.
 
