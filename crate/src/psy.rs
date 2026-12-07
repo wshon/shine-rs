@@ -457,6 +457,9 @@ fn log2_q16(x: u64) -> i32 {
     let n = highest_bit(x);
     let mantissa = ((x << (63 - n)) >> 32) as u32 & 0x7fff_ffff;
     let index = (mantissa >> 22) as usize;
+    // mantissa is masked to 31 bits, so index <= 511 and index + 1
+    // stays inside the 513-entry table.
+    unsafe { std::hint::assert_unchecked(index < 512) };
     let rest = mantissa & 0x3f_ffff;
     n * ONE
         + PSY_LOG2_TABLE[index]
@@ -520,6 +523,8 @@ fn scale(a: i32, b: i32) -> i32 {
 }
 
 fn tonality_index(start: &[i16], first: i32, last: i32, a: u64, m: u64) -> i32 {
+    // Callers pass partition bounds within the layout start table.
+    unsafe { std::hint::assert_unchecked(first >= 0 && ((last + 1) as usize) < start.len()) };
     let n = (last - first + 1) as u64;
     let lines = start[(last + 1) as usize] as i32 - start[first as usize] as i32 - 1;
     if a == 0 || lines == 0 {
@@ -536,6 +541,15 @@ fn tonality(
     avg_t: &[u64],
     parts: &mut PsyPartitions,
 ) {
+    // Slice lengths match the layout partition count by construction.
+    unsafe { std::hint::assert_unchecked(layout.npart as usize <= PSY_NPART_MAX) };
+    unsafe {
+        std::hint::assert_unchecked(
+            max_t.len() >= layout.npart as usize
+                && avg_t.len() >= layout.npart as usize
+                && tonal_lines.len() >= layout.npart as usize,
+        )
+    };
     let start = layout.start;
     let last = (layout.npart - 1) as usize;
     if last == 0 {
@@ -2390,7 +2404,16 @@ fn largest_step(block_type: u32) -> i32 {
 
 #[inline(always)]
 fn band_step(q: i32, s: &Scalefactors, sb: usize) -> i32 {
-    q - 2 * (1 + s.scale) * (s.sf[sb] + if s.pre != 0 { PRETAB[sb] } else { 0 })
+    // Callers iterate sb over bands.count (<= PSY_ALLOCATION_BANDS);
+    // pre is set only on long blocks (uses_preflag), where sb < 22.
+    unsafe { std::hint::assert_unchecked(sb < PSY_ALLOCATION_BANDS) };
+    let pre = if s.pre != 0 {
+        unsafe { std::hint::assert_unchecked(sb < PRETAB.len()) };
+        PRETAB[sb]
+    } else {
+        0
+    };
+    q - 2 * (1 + s.scale) * (s.sf[sb] + pre)
 }
 
 fn step_slot(step: i32) -> usize {
@@ -2398,6 +2421,8 @@ fn step_slot(step: i32) -> usize {
 }
 
 fn step_cached(cache: &PsyStepCache, sb: usize, step: i32) -> bool {
+    // sb iterates bands.count; slot is masked to PSY_STEP_SLOTS.
+    unsafe { std::hint::assert_unchecked(sb < PSY_ALLOCATION_BANDS) };
     cache.state[sb][step_slot(step)] != PSY_STEP_EMPTY && cache.step[sb][step_slot(step)] == step
 }
 
@@ -2406,11 +2431,21 @@ fn step_cached(cache: &PsyStepCache, sb: usize, step: i32) -> bool {
 #[inline(always)]
 fn quantize_band(ctx: &mut PsyCtx<'_>, ix: &mut [i32], sb: usize, step: i32) -> i32 {
     let slot = step_slot(step);
+    // sb iterates bands.count; edge values are line indices within
+    // the granule by table construction.
+    unsafe { std::hint::assert_unchecked(sb < PSY_ALLOCATION_BANDS) };
     let (first, end, peak) = (
         ctx.model.bands.edge[sb],
         ctx.model.bands.edge[sb + 1],
         ctx.model.bands.peak[sb],
     );
+    unsafe {
+        std::hint::assert_unchecked(
+            (first as usize) <= (end as usize)
+                && (end as usize) <= GRANULE_SIZE
+                && (end as usize) <= ix.len(),
+        )
+    };
     if step_cached(&ctx.model.steps, sb, step) {
         let cached = &ctx.model.steps.ix[slot];
         let dst = ix;
