@@ -194,7 +194,7 @@ cargo run --release input.wav output.mp3 --verbose
 
 | 指令集档位 | Rust | Shine C (gcc) | Shine C (clang) | Rust 对 gcc | Rust 对 clang |
 |---|---|---|---|---|---|
-| generic（SSE2 基线） | 0.241 s | 0.308 s | 0.267 s | 1.28x | 1.11x |
+| generic（可移植构建，运行时分发） | 0.241 s | 0.308 s | 0.267 s | 1.28x | 1.11x |
 | x86-64-v3 | 0.255 s | 0.303 s | 0.257 s | 1.19x | 1.01x |
 | native | 0.240 s | 0.281 s | 0.227 s | 1.17x | 0.95x |
 
