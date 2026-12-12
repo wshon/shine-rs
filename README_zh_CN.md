@@ -4,6 +4,8 @@
 
 一个基于 Shine 库的纯 Rust MP3 编码器实现。该项目严格遵循 Shine C 语言参考实现，提供完整的 MP3 Layer III 编码功能，支持各种采样率、比特率和声道配置。
 
+自 0.2.0 起主要实现为 **Shine 4.0**（`toots/shine` 4.0.0）的完整移植，与 C 参考逐字节一致：默认 quality 1 启用心理声学模型（掩蔽阈值、噪声分配、bit reservoir、瞬态短块、逐帧 mid/side、低通），quality 0 为快速无模型路径；包含输入采样率转换（`shine_initialise_at`）与 Info 帧。旧版模块仍可在原模块路径下使用。从 0.1.x 升级见[更新日志](crate/CHANGELOG.md)的 *Migrating from 0.1.x* 一节。
+
 **项目地址**: https://github.com/wshon/shine-rs
 
 [![License: LGPL-2.0](https://img.shields.io/badge/License-LGPL%202.0-blue.svg)](LICENSE)
@@ -12,9 +14,12 @@
 ## 特性
 
 - 🦀 **纯 Rust 实现** - 利用 Rust 的内存安全和性能优势
-- 🎯 **严格遵循 Shine** - 算法与 Shine C 实现完全一致，确保输出质量
+- 🎯 **严格遵循 Shine 4.0** - 4.0 栈与 Shine 4.0 C 实现逐字节一致
+- 🎧 **心理声学模型** - quality 1（默认）含掩蔽、短块、M/S 编码与 reservoir；quality 0 快速路径
+- 🔄 **重采样** - 以低于输入的采样率编码（`-r`、`shine_initialise_at`）
+- 🚀 **AVX2 内核** - 运行时检测，支持时默认启用（`SHINE_KERNELS` / `kernels` 可选，plain 回退）
 - 🎵 **完整的 MP3 Layer III 支持** - 实现完整的 MP3 编码流水线
-- ⚡ **卓越性能** - 所有测试配置均快于 Shine C 1.14–1.35 倍
+- ⚡ **卓越性能** - 各指令集档位均快于 gcc 版 Shine C（1.27–1.33 倍），与 clang 版大致持平（1.04–1.18 倍，因档位而异）；详见[「性能和兼容性」](#性能和兼容性)
 - 🔧 **灵活配置** - 支持多种采样率、比特率和声道模式
 - 📊 **标准兼容** - 符合 ISO/IEC 11172-3 标准
 - 🧪 **全面测试** - 包含单元测试、集成测试和与 Shine 的对比验证
@@ -45,16 +50,19 @@
 
 ```bash
 # 基本用法：WAV 转 MP3
-cargo run tests/audio/inputs/basic/sample-3s.wav output.mp3
+cargo run -- tests/audio/inputs/basic/sample-3s.wav output.mp3
 
-# 指定比特率和立体声模式
-cargo run input.wav output.mp3 128 stereo
+# 指定比特率和联合立体声
+cargo run -- -b 192 -j input.wav output.mp3
 
-# 调试模式：限制编码帧数
-cargo run input.wav output.mp3 --max-frames 10
+# 快速路径（无心理声学模型）
+cargo run -- -Q 0 input.wav output.mp3
+
+# 重采样到推荐编码采样率
+cargo run -- -r input.wav output.mp3
 
 # 详细输出模式
-cargo run input.wav output.mp3 --verbose
+cargo run -- -v input.wav output.mp3
 ```
 
 ### 作为库使用
@@ -90,39 +98,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-> 💡 **提示**: 项目还提供了底层接口，直接对应 Shine C 实现。详见 [高级 API 使用指南](docs/HIGH_LEVEL_API.md)。
+> 💡 **提示**: 项目还提供了底层接口，直接对应 Shine C 实现。详见 [mp3_encoder.rs](crate/src/mp3_encoder.rs)。
 
 ## 项目结构
 
 ```
 shine-rs/
-├── 📁 crate/                    # 发布的库代码 (shine-rs)
-│   ├── src/                     # 核心 MP3 编码器实现
-│   │   ├── bitstream.rs         # 比特流处理
-│   │   ├── encoder.rs           # 主编码器（底层接口）
-│   │   ├── mp3_encoder.rs       # 高级编码器接口
-│   │   ├── huffman.rs           # Huffman 编码
-│   │   ├── mdct.rs              # MDCT 变换
-│   │   ├── quantization.rs      # 量化算法
-│   │   ├── subband.rs           # 子带分析
-│   │   ├── tables.rs            # 查找表
-│   │   ├── reservoir.rs         # 比特池管理
-│   │   ├── error.rs             # 错误处理
-│   │   ├── types.rs             # 类型定义
-│   │   └── lib.rs               # 库入口
-│   ├── tests/                   # 库的单元测试
-│   └── Cargo.toml               # 库配置
-├── 📁 src/                      # CLI 工具代码
-│   ├── main.rs                  # WAV 转 MP3 命令行工具
-│   ├── util.rs                  # 工具函数（WAV 读取、PCM 处理等）
-│   └── lib.rs                   # CLI 工具库入口
-├── 📁 tests/                    # 集成测试和基准测试
-│   ├── encoder_benchmark.rs     # 性能基准测试
-│   ├── encoder_validation_*.rs  # 编码器验证测试
-│   └── audio/                   # 测试音频文件
-├── 📁 ref/shine/                # Shine C 参考实现
-├── 📁 docs/                     # 项目文档
-└── 📁 scripts/                  # 辅助脚本
+├── crate/
+│   ├── src/                # 库代码：Shine 4.0 编码器，旧版模块仍在原路径
+│   └── tests/              # crate 测试套件（比特流、MDCT、子带、边界等）
+├── src/                    # 命令行工具（shine-rs-cli）
+├── tests/                  # 工作区集成测试（金文件验证、C 对比等）
+├── testing/                # 遗留测试夹具
+├── ref/shine40/            # Shine 4.0 C 参考子模块（当前对照基准）
+├── ref/shine/              # 4.0 之前的 C 参考子模块
+├── docs/                   # 发布指南
+├── scripts/                # 基准与 oracle 辅助脚本（bench/、oracle40/）
+└── .github/workflows/      # CI（ci.yml、pr-checks.yml）
 ```
 
 ### 核心算法流程
@@ -147,7 +139,7 @@ PCM 输入 → 子带滤波 → MDCT 变换 → 量化循环 → Huffman 编码 
 - [x] Huffman 编码器
 - [x] 主编码器集成
 - [x] 与 Shine 输出完全一致验证
-- [x] **性能优化** - 所有测试配置均快于 Shine C 1.14–1.35 倍
+- [x] **性能优化** - 按编译器/指令集不同与 Shine C 持平或更快（见下文基准）
 - [x] **代码质量** - 零编译警告，通过所有静态检查
 - [x] **性能基准测试** - 完整的 Shine-RS vs Shine 性能对比系统
 
@@ -169,9 +161,6 @@ cargo build --release
 # 运行所有测试
 cargo test
 
-# 运行性能基准测试（纯编码口径，需 shine-ref 源码）
-SHINE_REF=ref/shine bash scripts/bench/build_and_run.sh
-
 # 运行集成测试
 cargo test --test integration_full_pipeline_validation
 
@@ -182,14 +171,6 @@ cargo test encoder_validation_cicd
 cargo run --release tests/audio/inputs/basic/sample-3s.wav output.mp3
 ```
 
-### 性能基准测试
-
-```bash
-SHINE_REF=ref/shine bash scripts/bench/build_and_run.sh
-```
-
-对比结果见下方「性能和兼容性」。
-
 ### 调试和开发
 
 ```bash
@@ -199,9 +180,6 @@ RUST_LOG=debug cargo run --release input.wav output.mp3
 # 限制编码帧数（调试用）
 cargo run --release input.wav output.mp3 --max-frames 5
 
-# 运行性能基准测试（纯编码口径，需 shine-ref 源码）
-SHINE_REF=ref/shine bash scripts/bench/build_and_run.sh
-
 # 详细输出模式
 cargo run --release input.wav output.mp3 --verbose
 ```
@@ -210,79 +188,34 @@ cargo run --release input.wav output.mp3 --verbose
 
 ### 🚀 性能优势
 
-本项目在保持算法完全一致的前提下，实现了卓越的编码性能：
+30 秒音乐（44.1 kHz / 128 kbps / 立体声，质量 1），Ryzen 9 5950X 虚拟机，三个交错 task-clock 会话取中位后平均（会话波动 ±3%）。纯编码耗时，不含文件读写。各行输出与 Shine C 逐字节一致。
 
-#### 性能对比
+复现：`SHINE_REF=ref/shine40 bash scripts/bench/build_and_run.sh`
 
-对比 Shine-RS 与原始 Shine C 的**纯编码速度**：两端均先把音频解码到内存，再只测量编码核心（`shine_initialise` + 编码循环 + `flush`），不含文件读取与写入。
+| 指令集档位 | Rust | Shine C (gcc) | Shine C (clang) | Rust 对 gcc | Rust 对 clang |
+|---|---|---|---|---|---|
+| generic（可移植构建，运行时分发） | 0.237 s | 0.301 s | 0.246 s | 1.27x | 1.04x |
+| x86-64-v3 | 0.211 s | 0.281 s | 0.249 s | 1.33x | 1.18x |
+| native | 0.214 s | 0.274 s | 0.222 s | 1.28x | 1.04x |
 
-复现方式（需 shine-ref 源码）：
+比值为同档位速度比（>1 = Rust 更快）。已验证两边 v3 二进制零 AVX-512 指令。
 
-```bash
-SHINE_REF=ref/shine bash scripts/bench/build_and_run.sh
-```
+说明：
 
-Linux 纯编码倍率（2026-11-19，每组 5 次取中位；不含文件 I/O）：
-
-| 测试音频 | 码率 | Shine-RS | Shine C |
-|---|---|---|---|
-| 15s 立体声 | 128k | 149.0x | 119.2x |
-| 15s 立体声 | 192k | 133.2x | 116.4x |
-| 15s 立体声 | 320k | 140.1x | 113.6x |
-| 3s 立体声 | 128k | 146.6x | 110.4x |
-| 3s 立体声 | 192k | 136.7x | 108.0x |
-| 3s 立体声 | 320k | 132.5x | 105.3x |
-| 500KB 音频 | 128k | 144.6x | 121.3x |
-| 500KB 音频 | 192k | 136.8x | 115.2x |
-| 500KB 音频 | 320k | 129.5x | 105.5x |
-| 语音录音 | 128k | 287.5x | 218.4x |
-| 语音录音 | 192k | 257.3x | 208.6x |
-| 语音录音 | 320k | 259.2x | 192.0x |
-
-所有配置下 Shine-RS 均更快，幅度 1.14–1.35 倍。差距来自 MDCT 热循环中用回绕运算替代饱和加法，以及量化器直接复用预计算的绝对值数组（`xrabs`），不再每次调用都重算 `labs`。
+- 本地构建默认 `target-cpu=native`（`.cargo/config.toml`），CI 用 generic 基线。v3 与 native 的实测速度在噪声内相同。
+- generic 档的提升来自 psy/l3loop 循环的 multiversion 克隆、查表循环的边界提示，以及 fearless_simd 的 MDCT/attack 内核；filter 保留手写 AVX2（实测更快）。
 
 
-#### 技术优势
+#### 要点
 
-- **算法保真**: 所有参考配置下与 Shine C 输出逐字节一致
-- **MDCT 热循环无溢出分支**: 回绕加法与 C 的 `+=` 一致，经 debug 溢出检查验证
-- **量化热循环无逐次 abs**: 直接复用每 granule 预计算一次的 `xrabs` 绝对值数组（值完全一致，含 `i32::MIN` 的饱和情形）
-- **LLVM LTO**: 全链接时优化，`codegen-units=1`，native CPU 调优
-
-### 算法特征
-
-- **算法优化**: 基于 Shine 的定点 C 实现移植
-- **编码速度**: 快于 Shine C（1.14–1.35 倍，见上表）
-- **输出**: 与 Shine C 逐字节一致，经 SHA256 对照参考文件验证
-
-### 兼容性
-
-生成的 MP3 文件与以下解码器完全兼容：
-
-- FFmpeg/libmp3lame
-- Windows Media Player
-- VLC Media Player
-- 各种移动设备播放器
-- 所有符合 MP3 标准的播放器
-
-### 质量保证
-
-- **位级精确**: 与 Shine 生成完全相同的 MP3 比特流
-- **标准符合**: 严格遵循 ISO/IEC 11172-3 标准
-- **回归测试**: 防止算法修改引入的问题
-- **持续验证**: 每次修改都与 Shine 输出对比验证
+- 输出与 Shine C 逐字节一致（Q0/Q1/重采样矩阵验证）。
+- MDCT 热循环用 wrapping 加法，无溢出分支；量化复用预计算的 xrabs，不逐次算 abs。
+- LTO，codegen-units=1。输出符合 ISO/IEC 11172-3，FFmpeg/VLC 等播放器可播。
 
 ## 文档
 
-- [项目结构说明](docs/PROJECT_STRUCTURE.md) - 详细的项目组织结构
-- [测试数据框架](docs/TEST_DATA_FRAMEWORK.md) - 测试数据收集和验证系统
-- [帧数限制功能](docs/FRAME_LIMIT_FEATURE.md) - 调试和测试的帧数限制功能
-- [帧数限制快速参考](docs/FRAME_LIMIT_QUICK_REFERENCE.md) - 帧数限制功能的快速使用指南
-- [高级 API 使用指南](docs/HIGH_LEVEL_API.md) - 高级接口的使用方法
-- [日志系统使用指南](docs/LOGGING_SYSTEM.md) - 调试日志的配置和使用
-- [音频文件标准化](docs/AUDIO_FILES_STANDARDIZATION.md) - 测试音频文件的组织规范
-- [验证记录](docs/VERIFICATION_RECORD.md) - 与 Shine 实现的验证记录
-- [性能基准测试](tests/encoder_benchmark.rs) - Shine-RS vs Shine 性能对比
+- [English Documentation](README.md)
+- [发布指南](docs/PUBLISHING_GUIDE.md)
 
 ## 许可证
 

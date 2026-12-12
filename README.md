@@ -4,6 +4,8 @@
 
 A pure Rust MP3 encoder implementation based on the Shine library. This project strictly follows the Shine C reference implementation, providing complete MP3 Layer III encoding with support for various sample rates, bitrates, and channel configurations.
 
+Since 0.2.0 the primary implementation is a full port of **Shine 4.0** (`toots/shine` 4.0.0), byte-identical to the C reference: the default quality 1 enables the psychoacoustic model (masking thresholds, noise allocation, bit reservoir, transient short blocks, per-frame mid/side, lowpass), quality 0 is the fast no-model path. Input-rate resampling (`shine_initialise_at`) and the Info frame are included. The pre-4.0 modules remain available under their module paths. Upgrading from 0.1.x: see *Migrating from 0.1.x* in the [changelog](crate/CHANGELOG.md).
+
 **Repository**: https://github.com/wshon/shine-rs
 
 [![License: LGPL-2.0](https://img.shields.io/badge/License-LGPL%202.0-blue.svg)](LICENSE)
@@ -12,9 +14,12 @@ A pure Rust MP3 encoder implementation based on the Shine library. This project 
 ## Features
 
 - 🦀 **Pure Rust** — memory-safe and performant
-- 🎯 **Shine-compatible** — algorithms match Shine C exactly for identical output
+- 🎯 **Shine 4.0-compatible** — the 4.0 stack matches Shine 4.0 C exactly for identical output
+- 🎧 **Psychoacoustic model** — quality 1 (default) with masking, short blocks, M/S coding and reservoir; quality 0 for speed
+- 🔄 **Resampling** — encode at a lower rate than the input (`-r`, `shine_initialise_at`)
+- 🚀 **AVX2 kernels** — runtime-detected SIMD set, on by default where supported (`SHINE_KERNELS` / `kernels` to select; plain fallback)
 - 🎵 **Full MP3 Layer III** — complete encoding pipeline
-- ⚡ **Great performance** — outperforms Shine C by 1.14–1.35x across all tested configurations
+- ⚡ **Great performance** — beats gcc-built Shine C at every ISA level (1.27–1.33x) and roughly matches clang-built C (1.04–1.18x by level); see [Performance](#performance-and-compatibility)
 - 🔧 **Flexible** — multiple sample rates, bitrates, and channel modes
 - 📊 **Standard-compliant** — ISO/IEC 11172-3
 - 🧪 **Well-tested** — unit tests, integration tests, and reference validation
@@ -45,16 +50,19 @@ A pure Rust MP3 encoder implementation based on the Shine library. This project 
 
 ```bash
 # Basic: WAV to MP3
-cargo run tests/audio/inputs/basic/sample-3s.wav output.mp3
+cargo run -- tests/audio/inputs/basic/sample-3s.wav output.mp3
 
-# Specify bitrate and stereo mode
-cargo run input.wav output.mp3 128 stereo
+# Specify bitrate and joint stereo
+cargo run -- -b 192 -j input.wav output.mp3
 
-# Debug mode: limit frame count
-cargo run input.wav output.mp3 --max-frames 10
+# Fast path without the psychoacoustic model
+cargo run -- -Q 0 input.wav output.mp3
 
-# Verbose output
-cargo run input.wav output.mp3 --verbose
+# Resample to the recommended encoding rate
+cargo run -- -r input.wav output.mp3
+
+# Verbose frame-by-frame output
+cargo run -- -v input.wav output.mp3
 ```
 
 ### As a Library
@@ -90,39 +98,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-> 💡 See [High-Level API Guide](docs/HIGH_LEVEL_API.md) for advanced usage.
+> 💡 See [mp3_encoder.rs](crate/src/mp3_encoder.rs) for advanced usage.
 
 ## Project Structure
 
 ```
 shine-rs/
-├── 📁 crate/                    # Published library (shine-rs)
-│   ├── src/                     # Core MP3 encoder
-│   │   ├── bitstream.rs         # Bitstream handling
-│   │   ├── encoder.rs           # Low-level API
-│   │   ├── mp3_encoder.rs       # High-level API
-│   │   ├── huffman.rs           # Huffman coding
-│   │   ├── mdct.rs              # MDCT transform
-│   │   ├── quantization.rs      # Quantization loop
-│   │   ├── subband.rs           # Subband analysis
-│   │   ├── tables.rs            # Lookup tables
-│   │   ├── reservoir.rs         # Bit reservoir
-│   │   ├── error.rs             # Error handling
-│   │   ├── types.rs             # Type definitions
-│   │   └── lib.rs               # Library entry
-│   ├── tests/                   # Library unit tests
-│   └── Cargo.toml               # Library config
-├── 📁 src/                      # CLI tool
-│   ├── main.rs                  # WAV to MP3 CLI
-│   ├── util.rs                  # Utilities (WAV reading, PCM processing)
-│   └── lib.rs                   # CLI library entry
-├── 📁 tests/                    # Integration tests & benchmarks
-│   ├── encoder_benchmark.rs     # Performance benchmark
-│   ├── encoder_validation_*.rs  # Encoder validation tests
-│   └── audio/                   # Test audio files
-├── 📁 ref/shine/                # Shine C reference
-├── 📁 docs/                     # Documentation
-└── 📁 scripts/                  # Helper scripts
+├── crate/
+│   ├── src/                # Library: Shine 4.0 encoder, pre-4.0 modules in place
+│   └── tests/              # Crate test suite (bitstream, MDCT, subband, boundaries, ...)
+├── src/                    # CLI tool (shine-rs-cli)
+├── tests/                  # Workspace integration tests (golden validation, C comparison, ...)
+├── testing/                # Legacy test fixtures
+├── ref/shine40/            # Shine 4.0 C reference submodule (current oracle)
+├── ref/shine/              # Pre-4.0 C reference submodule
+├── docs/                   # Publishing guide
+├── scripts/                # Benchmark and oracle helpers (bench/, oracle40/)
+└── .github/workflows/      # CI (ci.yml, pr-checks.yml)
 ```
 
 ### Encoding Pipeline
@@ -146,8 +138,10 @@ Each step strictly follows the Shine C implementation to ensure correctness and 
 - [x] Quantization loop (bitrate control)
 - [x] Huffman encoder
 - [x] Main encoder integration
-- [x] Output verified against Shine (SHA256 match)
-- [x] **Performance** — outperforms Shine C by 1.14–1.35x across all tested configurations
+- [x] Psychoacoustic model (Shine 4.0): masking, short blocks, noise allocation, M/S, reservoir
+- [x] Input-rate resampler and Info frame
+- [x] Output verified against Shine 4.0 C (byte-identical matrix, SHA256 match)
+- [x] **Performance** — on par with or faster than Shine C by compiler/ISA (see benchmark below)
 - [x] **Code quality** — zero compiler warnings, all clippy checks pass
 - [x] **Benchmark suite** — complete Shine-RS vs Shine performance comparison
 
@@ -169,9 +163,6 @@ cargo build --release
 # Run all tests
 cargo test
 
-# Run performance benchmark (pure-encode, needs shine-ref source)
-SHINE_REF=ref/shine bash scripts/bench/build_and_run.sh
-
 # Run integration tests
 cargo test --test integration_full_pipeline_validation
 
@@ -182,14 +173,6 @@ cargo test encoder_validation_cicd
 cargo run --release tests/audio/inputs/basic/sample-3s.wav output.mp3
 ```
 
-### Performance Benchmark
-
-```bash
-SHINE_REF=ref/shine bash scripts/bench/build_and_run.sh
-```
-
-Results are shown under [Performance and Compatibility](#performance-and-compatibility).
-
 ### Debug & Development
 
 ```bash
@@ -199,9 +182,6 @@ RUST_LOG=debug cargo run --release input.wav output.mp3
 # Limit encoding frames (debugging)
 cargo run --release input.wav output.mp3 --max-frames 5
 
-# Run performance benchmark (pure-encode, needs shine-ref source)
-SHINE_REF=ref/shine bash scripts/bench/build_and_run.sh
-
 # Verbose mode
 cargo run --release input.wav output.mp3 --verbose
 ```
@@ -210,76 +190,33 @@ cargo run --release input.wav output.mp3 --verbose
 
 ### 🚀 Performance
 
-This project achieves excellent encoding performance while keeping the algorithm exactly identical to Shine C.
+30 s music (44.1 kHz / 128 kbps / stereo, quality 1), Ryzen 9 5950X VM, three interleaved task-clock sessions, medians averaged (±3% session variance). Pure encode time, no file I/O. Output is byte-identical to Shine C in every row.
 
-#### Benchmark
+Reproduce: `SHINE_REF=ref/shine40 bash scripts/bench/build_and_run.sh`
 
-Compares the **pure encoding speed** of Shine-RS and Shine C: both decode audio into memory first, then time only the encoding core (`shine_initialise` + encode loop + `flush`), excluding file reads and writes.
+| ISA level | Rust | Shine C (gcc) | Shine C (clang) | Rust vs gcc | Rust vs clang |
+|---|---|---|---|---|---|
+| generic (portable build, runtime dispatch) | 0.237 s | 0.301 s | 0.246 s | 1.27x | 1.04x |
+| x86-64-v3 | 0.211 s | 0.281 s | 0.249 s | 1.33x | 1.18x |
+| native | 0.214 s | 0.274 s | 0.222 s | 1.28x | 1.04x |
 
-Reproduce (needs shine-ref source):
+Ratios are speed ratios at the same ISA level (>1 = Rust faster). Verified zero AVX-512 instructions in the v3 binaries of either side.
 
-```bash
-SHINE_REF=ref/shine bash scripts/bench/build_and_run.sh
-```
+Notes:
 
-Linux pure-encode speedup (2026-11-19, median of 5 runs per config; excludes file I/O):
+- Local builds default to `target-cpu=native` (`.cargo/config.toml`); CI uses the portable baseline. `x86-64-v3` and `native` measure the same within noise.
+- Generic-level gains come from multiversion clones of the psy/l3loop loops, bounds hints on the gather loops, and the fearless_simd MDCT/attack kernels; the filter stays on the hand-written AVX2 path where it measured faster.
 
-| Audio | Bitrate | Shine-RS | Shine C |
-|---|---|---|---|
-| 15s stereo | 128k | 149.0x | 119.2x |
-| 15s stereo | 192k | 133.2x | 116.4x |
-| 15s stereo | 320k | 140.1x | 113.6x |
-| 3s stereo | 128k | 146.6x | 110.4x |
-| 3s stereo | 192k | 136.7x | 108.0x |
-| 3s stereo | 320k | 132.5x | 105.3x |
-| 500KB audio | 128k | 144.6x | 121.3x |
-| 500KB audio | 192k | 136.8x | 115.2x |
-| 500KB audio | 320k | 129.5x | 105.5x |
-| Voice recording | 128k | 287.5x | 218.4x |
-| Voice recording | 192k | 257.3x | 208.6x |
-| Voice recording | 320k | 259.2x | 192.0x |
+#### Notes
 
-Shine-RS is faster in every configuration, by 1.14–1.35x. The gap comes from replacing a saturating add with wrapping arithmetic in the MDCT hot loop, and from reusing the precomputed absolute values (`xrabs`) in the quantizer instead of recomputing `labs` on every call.
-
-#### Technical Advantages
-
-- **Algorithm fidelity**: byte-identical output to Shine C across all reference configurations
-- **No overflow branch in the MDCT hot loop**: wrapping add matches C's `+=`, verified under debug overflow checks
-- **No per-call abs in the quantizer hot loop**: reuses the `xrabs` values precomputed once per granule (identical values, including the saturating `i32::MIN` case)
-- **LLVM LTO**: full link-time optimization, `codegen-units=1`, native CPU tuning
-
-### Algorithm Characteristics
-
-- **Optimized algorithms**: ported from Shine's fixed-point C implementation
-- **Encoding speed**: faster than Shine C (1.14–1.35x, see benchmark above)
-- **Output**: byte-identical to Shine C, verified by SHA256 against reference files
-
-### Compatibility
-
-Generated MP3 files are compatible with:
-- FFmpeg/libmp3lame
-- Windows Media Player
-- VLC Media Player
-- All standard MP3 players
-
-### Quality Guarantees
-
-- **Bit-exact**: Produces identical MP3 bitstreams to Shine
-- **Standard compliance**: ISO/IEC 11172-3
-- **Regression testing**: Prevents algorithm changes from introducing issues
-- **Continuous verification**: Every change validated against Shine output
+- Output matches Shine C byte for byte (Q0/Q1/resample matrices).
+- MDCT hot loop uses wrapping adds (no overflow branch); the quantizer reuses precomputed `xrabs` instead of recomputing abs.
+- LTO with `codegen-units=1`. Output is ISO/IEC 11172-3; FFmpeg/VLC and other players decode it.
 
 ## Documentation
 
-- [Project Structure](docs/PROJECT_STRUCTURE.md) — detailed project organization
-- [Test Data Framework](docs/TEST_DATA_FRAMEWORK.md) — test data collection and validation
-- [Frame Limit Feature](docs/FRAME_LIMIT_FEATURE.md) — frame limit for debugging and testing
-- [Frame Limit Quick Reference](docs/FRAME_LIMIT_QUICK_REFERENCE.md) — quick usage of frame limit
-- [High-Level API Guide](docs/HIGH_LEVEL_API.md) — advanced API usage
-- [Logging System](docs/LOGGING_SYSTEM.md) — debug logging configuration
-- [Audio File Standardization](docs/AUDIO_FILES_STANDARDIZATION.md) — test audio organization
-- [Verification Record](docs/VERIFICATION_RECORD.md) — verification against Shine
-- [Performance Benchmark](tests/encoder_benchmark.rs) — Shine-RS vs Shine comparison
+- [中文文档](README_zh_CN.md)
+- [Publishing guide](docs/PUBLISHING_GUIDE.md)
 
 ## License
 

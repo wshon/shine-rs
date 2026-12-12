@@ -5,6 +5,68 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-05
+
+Full port of the Shine 4.0 encoder (`toots/shine` 4.0.0): the
+primary implementation is now the `*40` stack, byte-identical to
+the Shine 4.0 C reference across all sample rates, MPEG versions,
+channel modes and quality levels. The pre-4.0 modules remain
+available under their module paths for compatibility.
+
+### Added
+
+- Psychoacoustic model (quality 1, the new default): spectral
+  analysis with tonality, masking thresholds with spreading,
+  attack detection with short blocks and pre-echo control,
+  noise allocation with a step-size cache, per-frame mid/side
+  decision, perceptual-entropy bit budgeting with reservoir
+  spend-back, and the lowpass filter.
+- Input-rate resampling: `shine_initialise_at` with
+  `shine_recommended_samplerate`, and the CLI `-r` flag.
+- AVX2 kernel set (filterbank, MDCT, attack/energy helpers):
+  detected at runtime and used by default where supported,
+  selectable via the `SHINE_KERNELS` environment variable,
+  `shine_initialise_at_kernels`, or `Mp3EncoderConfig::kernels`;
+  the plain scalar set is always available. Output is
+  bit-identical across kernel sets.
+- Info frame writing/rewriting (`shine_info_frame`), CLI `-T`.
+- Quality level on the high-level API (`Mp3EncoderConfig::quality`,
+  builder `quality()`) and the CLI (`-Q`, default 1).
+
+### Changed
+
+- **Breaking:** crate-root re-exports and `Mp3Encoder` now run on
+  the 4.0 stack. See *Migrating from 0.1.x* below for the concrete
+  name/signature mapping. The high-level `Mp3Encoder` encoding
+  calls are unchanged, but default output bytes differ (4.0
+  quality-1 path; use `quality(0)` for the no-model path).
+  `ShineMpeg` fields are `bitrate`/`emphasis` plus `quality`.
+- CLI: `-Q`, `-r`, `-T`, `-s` flags added; default output now
+  carries an Info frame; `-m` downmixes like shineenc.
+- Validation reference outputs regenerated with the 4.0 encoder.
+
+### Migrating from 0.1.x
+
+Most users only touch the high-level API, which is unchanged:
+`Mp3EncoderConfig` builders and `encode_interleaved` /
+`encode_separate_channels` keep their signatures, plus new
+`quality()` / `kernels()` builders. The one renamed accessor is
+`Mp3Encoder::shine_config()` → `shine_encoder()`.
+
+Low-level (C-style) changes:
+
+| 0.1.x | 0.2.0 |
+|---|---|
+| root `ShineGlobalConfig` | `ShineGlobalConfig40` (`types40`), private inside `ShineEncoder40` |
+| root free fns `shine_close` / `shine_flush` / `shine_encode_buffer_interleaved` | methods on `ShineEncoder40` |
+| `quantization::part2_length(gr, ch, &mut ShineGlobalConfig)` | `part2_length(gr, ch, &ShineSideInfo)` |
+| `quantization::quantize(ix, stepsize, &mut ShineGlobalConfig)` | `quantize(ix, stepsize, &mut L3Loop)` |
+| `types::L3Loop.xr` field | removed |
+
+The pre-4.0 modules (`encoder`, `types`, `quantization`, …)
+remain public under their module paths if you need the old
+encoder itself.
+
 ## [0.1.6] - 2026-11-24
 
 ### Fixed

@@ -310,22 +310,13 @@ pub fn shine_encode_buffer<'a>(
 
 /// Encode buffer with interleaved channels (matches shine_encode_buffer_interleaved)
 /// (ref/shine/src/lib/layer3.c:169-176)
-///
-/// # Safety
-///
-/// This function is unsafe because it accepts a raw pointer to PCM data.
-/// The caller must ensure that:
-/// - `data` points to valid PCM samples
-/// - The data contains at least `GRANULE_SIZE * channels` samples
-/// - The data remains valid for the duration of the function call
-/// - The pointer is properly aligned for i16 access
-pub unsafe fn shine_encode_buffer_interleaved(
-    config: &mut ShineGlobalConfig,
-    data: *const i16,
-) -> EncodingResult<(&[u8], usize)> {
-    config.buffer[0] = data as *mut i16;
+pub fn shine_encode_buffer_interleaved<'a>(
+    config: &'a mut ShineGlobalConfig,
+    data: &[i16],
+) -> EncodingResult<(&'a [u8], usize)> {
+    config.buffer[0] = data.as_ptr() as *mut i16;
     if config.wave.channels == 2 {
-        config.buffer[1] = data.offset(1) as *mut i16;
+        config.buffer[1] = data[1..].as_ptr() as *mut i16;
     }
 
     shine_encode_buffer_internal(config, config.wave.channels)

@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: [ main, develop ]
+  pull_request:
   schedule:
     - cron: '0 0 * * 0'  # Weekly on Sunday
 
@@ -60,13 +61,20 @@ jobs:
       run: cargo build --verbose --all-features
 
     - name: Run unit tests
-      run: cargo test --verbose --lib --all-features
+      run: cargo test --verbose --workspace --lib --all-features
+
+    - name: Build C reference oracle
+      run: |
+        mkdir -p target/c-oracle
+        bash scripts/oracle40/build.sh target/c-oracle/shine-oracle40
 
     - name: Run integration tests
-      run: cargo test --verbose --test '*' --all-features
+      env:
+        SHINE_C_ORACLE: ${{ github.workspace }}/target/c-oracle/shine-oracle40
+      run: cargo test --verbose --workspace --test '*' --all-features
 
     - name: Run documentation tests
-      run: cargo test --verbose --doc --all-features
+      run: cargo test --verbose --workspace --doc --all-features
 
   build:
     name: Build Check
@@ -102,6 +110,10 @@ jobs:
     - name: Build CLI tool
       run: cargo build --release --verbose --bin shine-rs-cli
 
+    - name: Run tests (non-Ubuntu)
+      if: matrix.os != 'ubuntu-latest'
+      run: cargo test --workspace --all-features
+
   security:
     name: Security Audit
     runs-on: ubuntu-latest
@@ -136,7 +148,7 @@ jobs:
       uses: taiki-e/install-action@cargo-llvm-cov
 
     - name: Generate code coverage
-      run: cargo llvm-cov --all-features --workspace --lcov --output-path lcov.info
+      run: cargo llvm-cov --all-features --workspace --fail-under-lines 65 --lcov --output-path lcov.info
 
     - name: Upload coverage to Codecov
       uses: codecov/codecov-action@v3
@@ -145,42 +157,6 @@ jobs:
         # Coverage is informational; anonymous uploads hit Codecov rate limits
         # on public repos. Never fail the build over a coverage upload.
         fail_ci_if_error: false
-
-  performance:
-    name: Performance Check
-    runs-on: ubuntu-latest
-    if: github.event_name == 'pull_request'
-    steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-      with:
-        submodules: recursive
-
-    - name: Install Rust toolchain
-      uses: dtolnay/rust-toolchain@stable
-
-    - name: Build release binary
-      run: cargo build --release
-
-    - name: Install Python dependencies
-      run: |
-        python -m pip install --upgrade pip
-        # Add any Python dependencies if needed
-
-    - name: Check if benchmark script exists
-      run: |
-        if [ -f "scripts/benchmark_encoders.py" ]; then
-          echo "BENCHMARK_EXISTS=true" >> $GITHUB_ENV
-        else
-          echo "BENCHMARK_EXISTS=false" >> $GITHUB_ENV
-        fi
-
-    - name: Run performance benchmark (if available)
-      if: env.BENCHMARK_EXISTS == 'true'
-      run: |
-        # Note: This will only run basic checks since Shine C binary may not be available
-        echo "Performance benchmark script found but skipping full benchmark in CI"
-        echo "Run 'python scripts/benchmark_encoders.py' locally for full performance comparison"
 
   minimum-rust-version:
     name: Minimum Rust Version Check
@@ -192,7 +168,7 @@ jobs:
     - name: Install minimum Rust version
       uses: dtolnay/rust-toolchain@master
       with:
-        toolchain: 1.83.0  # const fn floating-point arithmetic stabilized in 1.83 (tables.rs shine_ew)
+        toolchain: 1.89.0  # MSRV: slice::as_chunks needs 1.88; floor pinned at 1.89 (multiversion/fearless_simd headroom)
 
-    - name: Check build with minimum Rust version
-      run: cargo check --all-features
+    - name: Test with minimum Rust version
+      run: cargo test --workspace --all-features

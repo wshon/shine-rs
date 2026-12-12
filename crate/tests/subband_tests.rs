@@ -460,7 +460,7 @@ mod tests {
         );
         // Allow for some rounding error in the scaling relationship
         let expected_scaled = energy / 4;
-        let diff = (scaled_energy as i64 - expected_scaled).abs();
+        let diff = (scaled_energy - expected_scaled).abs();
         assert!(
             diff < energy / 10,
             "Energy should scale approximately quadratically"

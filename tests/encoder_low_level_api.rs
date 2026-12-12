@@ -1,12 +1,21 @@
 //! Low-Level Encoder API Tests
 //!
-//! This test suite validates the low-level Shine-compatible API functions
-//! that directly mirror the C implementation.
+//! This test suite validates the low-level Shine 4.0 API functions
+//! that directly mirror the C implementation (`ShineEncoder40`
+//! handle with method-based encoding).
 
-use shine_rs::{
-    shine_close, shine_encode_buffer_interleaved, shine_flush, shine_initialise,
-    shine_set_config_mpeg_defaults, ShineConfig,
-};
+use shine_rs::encoder40::{SHINE_MONO, SHINE_STEREO};
+use shine_rs::{shine_initialise, shine_set_config_mpeg_defaults, ShineConfig};
+
+/// A valid stereo 44.1kHz/128kbps config (wave fields are set by
+/// the caller in C, so they are not part of the mpeg defaults).
+fn default_config() -> ShineConfig {
+    let mut config = ShineConfig::default();
+    shine_set_config_mpeg_defaults(&mut config.mpeg);
+    config.wave.samplerate = 44100;
+    config.wave.channels = 2;
+    config
+}
 
 #[test]
 fn test_config_initialization() {
@@ -16,50 +25,51 @@ fn test_config_initialization() {
     shine_set_config_mpeg_defaults(&mut config.mpeg);
 
     // Verify default values
-    assert_eq!(config.mpeg.bitr, 128);
+    assert_eq!(config.mpeg.bitrate, 128);
+    assert_eq!(config.mpeg.quality, 1);
+
+    config.wave.samplerate = 44100;
+    config.wave.channels = 2;
     assert_eq!(config.wave.samplerate, 44100);
     assert_eq!(config.wave.channels, 2);
+    assert!(shine_initialise(&config).is_some());
 
     println!("✅ Config initialization successful");
 }
 
 #[test]
 fn test_encoder_lifecycle() {
-    let mut config = ShineConfig::default();
-    shine_set_config_mpeg_defaults(&mut config.mpeg);
+    let config = default_config();
 
     // Initialize encoder
     let mut encoder = match shine_initialise(&config) {
-        Ok(enc) => {
+        Some(enc) => {
             println!("✅ Encoder initialization successful");
             enc
         }
-        Err(e) => panic!("❌ Encoder initialization failed: {}", e),
+        None => panic!("❌ Encoder initialization failed"),
     };
 
     // Test encoding with dummy data
     let samples_per_frame = 1152;
     let dummy_data = vec![0i16; samples_per_frame * 2]; // stereo
 
-    match unsafe { shine_encode_buffer_interleaved(&mut encoder, dummy_data.as_ptr()) } {
-        Ok((frame_data, written)) => {
-            println!("✅ Encoding successful: {} bytes written", written);
+    let (frame_data, written) = encoder.shine_encode_buffer_interleaved(&dummy_data);
+    assert!(written >= 0, "❌ Encoding failed: {}", written);
+    println!("✅ Encoding successful: {} bytes written", written);
 
-            if written > 0 {
-                // Basic validation of output
-                assert!(frame_data.len() >= written);
-                println!("✅ Frame data validation passed");
-            }
-        }
-        Err(e) => panic!("❌ Encoding failed: {}", e),
+    if written > 0 {
+        // Basic validation of output
+        assert!(frame_data.len() >= written as usize);
+        println!("✅ Frame data validation passed");
     }
 
     // Test flush
-    let (_flush_data, flush_written) = shine_flush(&mut encoder);
+    let (_flush_data, flush_written) = encoder.shine_flush();
     println!("✅ Flush successful: {} bytes written", flush_written);
 
     // Close encoder
-    shine_close(encoder);
+    encoder.shine_close();
     println!("✅ Encoder closed successfully");
 }
 
@@ -77,10 +87,15 @@ fn test_different_configurations() {
 
         config.wave.samplerate = *sample_rate;
         config.wave.channels = *channels;
-        config.mpeg.bitr = *bitrate;
+        config.mpeg.bitrate = *bitrate;
+        config.mpeg.mode = if *channels == 1 {
+            SHINE_MONO
+        } else {
+            SHINE_STEREO
+        };
 
         match shine_initialise(&config) {
-            Ok(mut encoder) => {
+            Some(mut encoder) => {
                 println!(
                     "✅ Config {}Hz {}ch {}kbps: initialization successful",
                     sample_rate, channels, bitrate
@@ -90,25 +105,25 @@ fn test_different_configurations() {
                 let samples_per_frame = 1152;
                 let dummy_data = vec![0i16; samples_per_frame * (*channels as usize)];
 
-                match unsafe { shine_encode_buffer_interleaved(&mut encoder, dummy_data.as_ptr()) }
-                {
-                    Ok((_, written)) => {
-                        println!(
-                            "✅ Config {}Hz {}ch {}kbps: encoding successful ({} bytes)",
-                            sample_rate, channels, bitrate, written
-                        );
-                    }
-                    Err(e) => panic!(
-                        "❌ Config {}Hz {}ch {}kbps: encoding failed: {}",
-                        sample_rate, channels, bitrate, e
-                    ),
-                }
+                let (_, written) = encoder.shine_encode_buffer_interleaved(&dummy_data);
+                assert!(
+                    written >= 0,
+                    "❌ Config {}Hz {}ch {}kbps: encoding failed: {}",
+                    sample_rate,
+                    channels,
+                    bitrate,
+                    written
+                );
+                println!(
+                    "✅ Config {}Hz {}ch {}kbps: encoding successful ({} bytes)",
+                    sample_rate, channels, bitrate, written
+                );
 
-                shine_close(encoder);
+                encoder.shine_close();
             }
-            Err(e) => panic!(
-                "❌ Config {}Hz {}ch {}kbps: initialization failed: {}",
-                sample_rate, channels, bitrate, e
+            None => panic!(
+                "❌ Config {}Hz {}ch {}kbps: initialization failed",
+                sample_rate, channels, bitrate
             ),
         }
     }
@@ -122,24 +137,22 @@ fn test_error_conditions() {
     config.wave.channels = 0; // Invalid channel count
 
     match shine_initialise(&config) {
-        Ok(_) => panic!("❌ Should have failed with invalid configuration"),
-        Err(_) => println!("✅ Correctly rejected invalid configuration"),
+        Some(_) => panic!("❌ Should have failed with invalid configuration"),
+        None => println!("✅ Correctly rejected invalid configuration"),
     }
 
-    // Test with valid config - skip null pointer test as it causes access violation
-    let mut config = ShineConfig::default();
-    shine_set_config_mpeg_defaults(&mut config.mpeg);
+    // Test with valid config
+    let config = default_config();
 
-    if let Ok(encoder) = shine_initialise(&config) {
+    if let Some(encoder) = shine_initialise(&config) {
         println!("✅ Valid configuration accepted");
-        shine_close(encoder);
+        encoder.shine_close();
     }
 }
 
 #[test]
 fn test_multiple_frames() {
-    let mut config = ShineConfig::default();
-    shine_set_config_mpeg_defaults(&mut config.mpeg);
+    let config = default_config();
 
     let mut encoder = shine_initialise(&config).expect("Failed to initialize encoder");
 
@@ -153,17 +166,19 @@ fn test_multiple_frames() {
             .map(|i| ((i + frame_num * 1000) % 32767) as i16)
             .collect();
 
-        match unsafe { shine_encode_buffer_interleaved(&mut encoder, dummy_data.as_ptr()) } {
-            Ok((_, written)) => {
-                total_output += written;
-                println!("✅ Frame {}: {} bytes", frame_num, written);
-            }
-            Err(e) => panic!("❌ Frame {} encoding failed: {}", frame_num, e),
-        }
+        let (_, written) = encoder.shine_encode_buffer_interleaved(&dummy_data);
+        assert!(
+            written >= 0,
+            "❌ Frame {} encoding failed: {}",
+            frame_num,
+            written
+        );
+        total_output += written;
+        println!("✅ Frame {}: {} bytes", frame_num, written);
     }
 
     // Flush remaining data
-    let (_, flush_written) = shine_flush(&mut encoder);
+    let (_, flush_written) = encoder.shine_flush();
     total_output += flush_written;
 
     println!(
@@ -171,7 +186,7 @@ fn test_multiple_frames() {
         total_output
     );
 
-    shine_close(encoder);
+    encoder.shine_close();
 }
 
 #[cfg(test)]
@@ -199,21 +214,20 @@ mod property_tests {
 
             config.wave.samplerate = sample_rate as i32;
             config.wave.channels = channels as i32;
-            config.mpeg.bitr = bitrate as i32;
+            config.mpeg.bitrate = bitrate as i32;
+            config.mpeg.mode = if channels == 1 { SHINE_MONO } else { SHINE_STEREO };
 
-            if let Ok(mut encoder) = shine_initialise(&config) {
+            if let Some(mut encoder) = shine_initialise(&config) {
                 let samples_per_frame = 1152;
                 let dummy_data = vec![0i16; samples_per_frame * (channels as usize)];
 
                 // Should not panic or crash
-                let result = unsafe {
-                    shine_encode_buffer_interleaved(&mut encoder, dummy_data.as_ptr())
-                };
+                let (_, written) =
+                    encoder.shine_encode_buffer_interleaved(&dummy_data);
 
-                prop_assert!(result.is_ok() || result.is_err(),
-                           "Encoder should return a result");
+                prop_assert!(written >= 0, "Encoder should succeed on valid config");
 
-                shine_close(encoder);
+                encoder.shine_close();
             }
         }
     }

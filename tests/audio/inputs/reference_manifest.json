@@ -18,8 +18,8 @@
       "description": "Reference MP3 for Free_Test_Data_500KB_WAV.wav",
       "input_file": "basic/Free_Test_Data_500KB_WAV.wav",
       "file_path": "reference/Free_Test_Data_500KB_WAV.mp3",
-      "size_bytes": 46812,
-      "sha256": "bfc24a674420d4519655b5c8dfb7f31f5723405af82236652e8a86135de9ad03",
+      "size_bytes": 48065,
+      "sha256": "ea688834e7e42a2bb2d13db777925c6dfdbfb5f3fd4fdcd01bb447abc414c973",
       "encoding_parameters": {
         "encoder": "Rust shine-rs",
         "bitrate": 128,
@@ -35,8 +35,8 @@
       "description": "Reference MP3 for sample-3s.wav",
       "input_file": "basic/sample-3s.wav",
       "file_path": "reference/sample-3s.mp3",
-      "size_bytes": 51408,
-      "sha256": "6be136d554fa6d3f342ebd5ac01426ed3b9a753bcc5f6dfafe93a40ae63e8ece",
+      "size_bytes": 52662,
+      "sha256": "18b4f77e3121e756490e36548cc75edd3a027aa963373df018e1effe8d831de8",
       "encoding_parameters": {
         "encoder": "Rust shine-rs",
         "bitrate": 128,
@@ -52,8 +52,8 @@
       "description": "Reference MP3 for voice-recorder-testing-1-2-3-sound-file.wav",
       "input_file": "basic/voice-recorder-testing-1-2-3-sound-file.wav",
       "file_path": "reference/voice-recorder-testing-1-2-3-sound-file.mp3",
-      "size_bytes": 61824,
-      "sha256": "d7bacae95e980c600e805e0219387b0aadddf1f14f1bd5fd9b91ed3d302e5316",
+      "size_bytes": 62976,
+      "sha256": "946e3e252e325bc31a0ecfb8aae2ec865726dbe9fdda392d368b1a70bf53a260",
       "encoding_parameters": {
         "encoder": "Rust shine-rs",
         "bitrate": 128,

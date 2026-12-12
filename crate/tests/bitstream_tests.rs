@@ -244,7 +244,7 @@ mod tests {
 
         // Verify data is accessible
         let data = bs.get_data();
-        assert!(data.len() > 0, "Should have written data");
+        assert!(!data.is_empty(), "Should have written data");
     }
 
     #[test]
@@ -302,18 +302,12 @@ mod tests {
         const BITS_PER_FRAME: i32 = 3344;
 
         // Validate frame sizes are reasonable for 128kbps MP3
-        assert!(
-            F1_WRITTEN_BYTES > 400 && F1_WRITTEN_BYTES < 450,
-            "Frame 1 size should be reasonable"
-        );
-        assert!(
-            F2_WRITTEN_BYTES > 400 && F2_WRITTEN_BYTES < 450,
-            "Frame 2 size should be reasonable"
-        );
-        assert!(
-            F3_WRITTEN_BYTES > 400 && F3_WRITTEN_BYTES < 450,
-            "Frame 3 size should be reasonable"
-        );
+        // (compile-time checks on the measured constants).
+        const _: () = {
+            assert!(F1_WRITTEN_BYTES > 400 && F1_WRITTEN_BYTES < 450);
+            assert!(F2_WRITTEN_BYTES > 400 && F2_WRITTEN_BYTES < 450);
+            assert!(F3_WRITTEN_BYTES > 400 && F3_WRITTEN_BYTES < 450);
+        };
 
         // Total size should be reasonable for 3 frames
         let total_bytes = F1_WRITTEN_BYTES + F2_WRITTEN_BYTES + F3_WRITTEN_BYTES;
@@ -351,7 +345,7 @@ mod tests {
             F3_SLOT_LAG_AFTER,
         ];
         for &lag in &all_slot_lags {
-            assert!(lag >= -1.0 && lag <= 1.0, "Slot lag {} out of range", lag);
+            assert!((-1.0..=1.0).contains(&lag), "Slot lag {} out of range", lag);
         }
 
         // Validate slot lag continuity (each frame's before should match previous frame's after)
@@ -393,7 +387,7 @@ mod tests {
         const BITRATE_128: u32 = 128000;
         let frame_size_128 = (SAMPLES_PER_FRAME * BITRATE_128) / (8 * SAMPLE_RATE);
         assert!(
-            frame_size_128 >= 416 && frame_size_128 <= 418,
+            (416..=418).contains(&frame_size_128),
             "128 kbps frame size should be ~417 bytes"
         );
 
@@ -401,7 +395,7 @@ mod tests {
         const BITRATE_192: u32 = 192000;
         let frame_size_192 = (SAMPLES_PER_FRAME * BITRATE_192) / (8 * SAMPLE_RATE);
         assert!(
-            frame_size_192 >= 625 && frame_size_192 <= 627,
+            (625..=627).contains(&frame_size_192),
             "192 kbps frame size should be ~626 bytes"
         );
     }

@@ -1,14 +1,13 @@
 //! 高级MP3编码器接口
 //!
-//! 这个模块提供了一个简单易用的高级接口，封装了底层的shine编码器实现。
+//! 这个模块提供了一个简单易用的高级接口，封装了底层的 Shine 4.0
+//! 编码器实现（`encoder40`，含心理声学模型与 bit reservoir）。
 //! 它提供了Rust风格的API，同时保留了对底层低级接口的完全访问。
 
-use crate::encoder::{
-    shine_encode_buffer_interleaved, shine_flush, shine_initialise, shine_set_config_mpeg_defaults,
-    ShineConfig, ShineMpeg, ShineWave, NONE,
+use crate::encoder40::{
+    shine_initialise_at_kernels, ShineConfig, ShineEncoder40, ShineMpeg, ShineWave,
 };
-use crate::error::{ConfigError, EncoderError, InputDataError};
-use crate::types::ShineGlobalConfig;
+use crate::error::{ConfigError, EncoderError, EncodingError, InputDataError};
 use std::collections::VecDeque;
 
 /// 支持的采样率 (Hz)
@@ -51,6 +50,11 @@ pub struct Mp3EncoderConfig {
     pub copyright: bool,
     /// 原创标志
     pub original: bool,
+    /// 质量等级：1 = 完整心理声学模型（默认），0 = 快速路径（无模型）
+    pub quality: i32,
+    /// 内核集：None = 自动（优先 AVX2，环境变量 SHINE_KERNELS 可覆盖）；
+    /// Some("plain") / Some("avx2") 显式选择。输出与内核集无关。
+    pub kernels: Option<String>,
 }
 
 impl Default for Mp3EncoderConfig {
@@ -62,6 +66,8 @@ impl Default for Mp3EncoderConfig {
             stereo_mode: StereoMode::Stereo,
             copyright: false,
             original: true,
+            quality: 1,
+            kernels: None,
         }
     }
 }
@@ -96,15 +102,27 @@ impl Mp3EncoderConfig {
         self
     }
 
-    /// 设置版权标志
+    /// 设置版权标记
     pub fn copyright(mut self, copyright: bool) -> Self {
         self.copyright = copyright;
         self
     }
 
-    /// 设置原创标志
+    /// 设置原创标记
     pub fn original(mut self, original: bool) -> Self {
         self.original = original;
+        self
+    }
+
+    /// 设置质量等级（0 = 快速路径，1 = 完整心理声学模型）
+    pub fn quality(mut self, quality: i32) -> Self {
+        self.quality = quality;
+        self
+    }
+
+    /// 选择内核集（"avx2" / "plain" / "fearless"）；默认自动选择
+    pub fn kernels(mut self, kernels: &str) -> Self {
+        self.kernels = Some(kernels.to_string());
         self
     }
 
@@ -125,6 +143,18 @@ impl Mp3EncoderConfig {
             return Err(ConfigError::InvalidChannels);
         }
 
+        // 检查质量等级
+        if !(0..=crate::encoder40::SHINE_QUALITY_MAX).contains(&self.quality) {
+            return Err(ConfigError::InvalidQuality(self.quality));
+        }
+
+        // 检查内核集名称
+        if let Some(name) = &self.kernels {
+            if !matches!(name.as_str(), "plain" | "avx2" | "fearless") {
+                return Err(ConfigError::InvalidKernelSet(name.clone()));
+            }
+        }
+
         // 检查立体声模式与声道数的兼容性
         match (self.channels, self.stereo_mode) {
             (1, StereoMode::Mono) => {}
@@ -139,7 +169,7 @@ impl Mp3EncoderConfig {
 
         // 使用shine的验证逻辑检查采样率和比特率组合
         let shine_result =
-            crate::encoder::shine_check_config(self.sample_rate as i32, self.bitrate as i32);
+            crate::encoder40::shine_check_config(self.sample_rate as i32, self.bitrate as i32);
 
         if shine_result < 0 {
             // 确定MPEG版本以提供更详细的错误信息
@@ -179,10 +209,25 @@ impl Mp3EncoderConfig {
 }
 
 /// 高级MP3编码器
+///
+/// # Example
+///
+/// ```
+/// use shine_rs::mp3_encoder::{Mp3Encoder, Mp3EncoderConfig};
+///
+/// let config = Mp3EncoderConfig::new()
+///     .sample_rate(44100)
+///     .bitrate(128);
+/// let mut encoder = Mp3Encoder::new(config).unwrap();
+/// let frames = encoder.encode_interleaved(&vec![0i16; 1152 * 2]).unwrap();
+/// let mut total: usize = frames.iter().map(Vec::len).sum();
+/// total += encoder.finish().unwrap().len();
+/// assert!(total > 0);
+/// ```
 #[derive(Debug)]
 pub struct Mp3Encoder {
-    /// 底层shine配置
-    config: Box<ShineGlobalConfig>,
+    /// 底层shine编码器
+    encoder: ShineEncoder40,
     /// 编码器配置
     encoder_config: Mp3EncoderConfig,
     /// 每次编码需要的样本数
@@ -200,17 +245,26 @@ impl Mp3Encoder {
         config.validate()?;
 
         // 转换为shine配置
-        let shine_config = Self::create_shine_config(&config)?;
+        let shine_config = Self::create_shine_config(&config);
 
         // 初始化shine编码器
-        let global_config = shine_initialise(&shine_config).map_err(EncoderError::Encoding)?;
+        let encoder = shine_initialise_at_kernels(
+            &shine_config,
+            shine_config.wave.samplerate,
+            config.kernels.as_deref(),
+        )
+        .ok_or_else(|| {
+            EncoderError::Encoding(EncodingError::ValidationError(
+                "encoder initialisation failed".to_string(),
+            ))
+        })?;
 
         // 计算每帧需要的样本数（交错格式的总样本数）
-        let samples_per_channel = crate::encoder::shine_samples_per_pass(&global_config) as usize;
+        let samples_per_channel = encoder.shine_samples_per_pass() as usize;
         let samples_per_frame = samples_per_channel * config.channels as usize;
 
         Ok(Self {
-            config: global_config,
+            encoder,
             encoder_config: config,
             samples_per_frame,
             input_buffer: VecDeque::new(),
@@ -228,9 +282,9 @@ impl Mp3Encoder {
         self.samples_per_frame
     }
 
-    /// 获取底层shine配置（用于高级用户直接访问）
-    pub fn shine_config(&mut self) -> &mut ShineGlobalConfig {
-        &mut self.config
+    /// 获取底层shine编码器（用于高级用户直接访问）
+    pub fn shine_encoder(&mut self) -> &mut ShineEncoder40 {
+        &mut self.encoder
     }
 
     /// 编码PCM音频数据（交错格式）
@@ -262,12 +316,15 @@ impl Mp3Encoder {
             let frame_data: Vec<i16> = self.input_buffer.drain(..self.samples_per_frame).collect();
 
             // 调用底层编码函数
-            let (mp3_data, written) =
-                unsafe { shine_encode_buffer_interleaved(&mut self.config, frame_data.as_ptr()) }
-                    .map_err(EncoderError::Encoding)?;
+            let (mp3_data, written) = self.encoder.shine_encode_buffer_interleaved(&frame_data);
+            if written < 0 {
+                return Err(EncoderError::Encoding(EncodingError::ValidationError(
+                    "encoding failed".to_string(),
+                )));
+            }
 
             if written > 0 {
-                output_frames.push(mp3_data[..written].to_vec());
+                output_frames.push(mp3_data[..written as usize].to_vec());
             }
         }
 
@@ -361,20 +418,26 @@ impl Mp3Encoder {
 
             let frame_data: Vec<i16> = self.input_buffer.drain(..).collect();
 
-            let (mp3_data, written) =
-                unsafe { shine_encode_buffer_interleaved(&mut self.config, frame_data.as_ptr()) }
-                    .map_err(EncoderError::Encoding)?;
-
+            let (mp3_data, written) = self.encoder.shine_encode_buffer_interleaved(&frame_data);
+            if written < 0 {
+                return Err(EncoderError::Encoding(EncodingError::ValidationError(
+                    "encoding failed".to_string(),
+                )));
+            }
             if written > 0 {
-                final_output.extend_from_slice(&mp3_data[..written]);
+                final_output.extend_from_slice(&mp3_data[..written as usize]);
             }
         }
 
         // 刷新编码器缓冲区
-        self.config.bs.flush().map_err(EncoderError::Encoding)?;
-        let (flush_data, flush_written) = shine_flush(&mut self.config);
+        let (flush_data, flush_written) = self.encoder.shine_flush();
+        if flush_written < 0 {
+            return Err(EncoderError::Encoding(EncodingError::ValidationError(
+                "flush failed".to_string(),
+            )));
+        }
         if flush_written > 0 {
-            final_output.extend_from_slice(&flush_data[..flush_written]);
+            final_output.extend_from_slice(&flush_data[..flush_written as usize]);
         }
 
         Ok(final_output)
@@ -391,36 +454,27 @@ impl Mp3Encoder {
     }
 
     /// 创建shine配置
-    fn create_shine_config(config: &Mp3EncoderConfig) -> Result<ShineConfig, ConfigError> {
-        let mut mpeg = ShineMpeg {
-            mode: config.stereo_mode as i32,
-            bitr: config.bitrate as i32,
-            emph: NONE,
-            copyright: if config.copyright { 1 } else { 0 },
-            original: if config.original { 1 } else { 0 },
-        };
-
-        // 设置默认值
-        shine_set_config_mpeg_defaults(&mut mpeg);
-
-        // 应用用户配置
-        mpeg.mode = config.stereo_mode as i32;
-        mpeg.bitr = config.bitrate as i32;
-        mpeg.copyright = if config.copyright { 1 } else { 0 };
-        mpeg.original = if config.original { 1 } else { 0 };
-
-        let wave = ShineWave {
-            channels: config.channels as i32,
-            samplerate: config.sample_rate as i32,
-        };
-
-        Ok(ShineConfig { wave, mpeg })
+    fn create_shine_config(config: &Mp3EncoderConfig) -> ShineConfig {
+        ShineConfig {
+            wave: ShineWave {
+                channels: config.channels as i32,
+                samplerate: config.sample_rate as i32,
+            },
+            mpeg: ShineMpeg {
+                mode: config.stereo_mode as i32,
+                bitrate: config.bitrate as i32,
+                emphasis: crate::encoder40::SHINE_EMPHASIS_NONE,
+                copyright: if config.copyright { 1 } else { 0 },
+                original: if config.original { 1 } else { 0 },
+                quality: config.quality,
+            },
+        }
     }
 }
 
 impl Drop for Mp3Encoder {
     fn drop(&mut self) {
-        // 注意：这里我们不能调用shine_close，因为它需要获取Box的所有权
+        // 注意：这里我们不能调用shine_close，因为它需要获取所有权
         // 但是Rust的Drop trait只提供&mut self
         // 幸运的是，Rust的自动内存管理会处理清理工作
     }
@@ -453,4 +507,34 @@ pub fn encode_pcm_to_mp3(
     mp3_data.extend(final_data);
 
     Ok(mp3_data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_rejects_bad_fields() {
+        assert!(Mp3EncoderConfig::new().validate().is_ok());
+        assert!(Mp3EncoderConfig::new().channels(0).validate().is_err());
+        assert!(Mp3EncoderConfig::new().channels(3).validate().is_err());
+        assert!(Mp3EncoderConfig::new().quality(2).validate().is_err());
+        assert!(Mp3EncoderConfig::new().quality(-1).validate().is_err());
+        assert!(Mp3EncoderConfig::new().kernels("bogus").validate().is_err());
+        assert!(
+            Mp3EncoderConfig::new()
+                .kernels("fearless")
+                .validate()
+                .is_ok(),
+            "the fearless set name must pass validation"
+        );
+        assert!(Mp3EncoderConfig::new().sample_rate(0).validate().is_err());
+        assert!(Mp3EncoderConfig::new().bitrate(99999).validate().is_err());
+        // Stereo mode must agree with the channel count.
+        assert!(Mp3EncoderConfig::new()
+            .channels(1)
+            .stereo_mode(StereoMode::Stereo)
+            .validate()
+            .is_err());
+    }
 }

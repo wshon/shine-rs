@@ -18,9 +18,11 @@ mod tests {
         const PI36: f64 = PI / 36.0;
         const PI72: f64 = PI / 72.0;
 
-        assert!(PI36 > 0.0, "PI36 should be positive");
-        assert!(PI72 > 0.0, "PI72 should be positive");
-        assert!(PI36 > PI72, "PI36 should be larger than PI72");
+        const _: () = {
+            assert!(PI36 > 0.0, "PI36 should be positive");
+            assert!(PI72 > 0.0, "PI72 should be positive");
+            assert!(PI36 > PI72, "PI36 should be larger than PI72");
+        };
 
         // Test relationship
         assert!((PI36 - PI / 36.0).abs() < 1e-10, "PI36 should equal PI/36");
